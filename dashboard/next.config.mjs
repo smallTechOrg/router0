@@ -15,6 +15,8 @@ const nextConfig = {
       { source: '/api/aliases/:path*', destination: `${go}/api/aliases/:path*` },
       { source: '/api/requests/:path*', destination: `${go}/api/requests/:path*` },
       { source: '/api/costs', destination: `${go}/api/costs` },
+      { source: '/api/analytics', destination: `${go}/api/analytics` },
+      { source: '/api/analytics/:path*', destination: `${go}/api/analytics/:path*` },
       { source: '/api/me', destination: `${go}/auth/me` },
       { source: '/admin/:path*', destination: `${go}/admin/:path*` },
       { source: '/v1/:path*', destination: `${go}/v1/:path*` },
