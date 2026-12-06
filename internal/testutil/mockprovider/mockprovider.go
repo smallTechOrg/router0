@@ -297,7 +297,8 @@ func (m *Mock) listModels(w http.ResponseWriter, r *http.Request) {
 				"model_type": mt, "supports_completions_api": completions, "supports_responses_api": completions,
 				"supports_tools": completions, "supports_thinking": false,
 				"input_modalities": []string{"text"}, "output_modalities": []string{mt},
-				"pricing": map[string]any{},
+				// Mesh's spec: per-1K prices as strings ($0.50 / $0.80 per million).
+				"pricing": map[string]any{"prompt_usd_per_1k": "0.000500", "completion_usd_per_1k": "0.000800"},
 			})
 		}
 		writeJSON(w, http.StatusOK, arr)

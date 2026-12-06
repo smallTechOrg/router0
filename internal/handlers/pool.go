@@ -52,6 +52,8 @@ type requestItem struct {
 	InputTokens      int          `json:"input_tokens"`
 	OutputTokens     int          `json:"output_tokens"`
 	EstimatedCostUSD float64      `json:"estimated_cost_usd"`
+	CostSource       *string      `json:"cost_source"` // provider | catalog | table | unknown (unpriced); null = nothing to price
+	TTFTMs           *int         `json:"ttft_ms"`     // streamed requests: ms to the first token
 	AttemptCount     int          `json:"attempt_count"`
 	Alias            *string      `json:"alias"`      // requested alias (null = plain model)
 	AliasStep        *int         `json:"alias_step"` // alias step that served (null = none)
@@ -68,6 +70,10 @@ type requestFilter struct {
 	Until    *time.Time // created_at < Until
 	Before   *time.Time // cursor: created_at < Before
 	Limit    int
+	// Analytics lists (not exposed on /api/requests): slowest first, and only
+	// requests that tried more than one candidate.
+	SlowestFirst bool
+	FailoverOnly bool
 }
 
 type pgQuerier interface {
@@ -79,7 +85,7 @@ SELECT rm.zer0_request_id, rm.created_at, st.name,
        COALESCE(rm.canonical_model, rm.model), rm.provider, rm.model, rm.provider_key_label,
        rm.status, rm.http_status::int, rm.error_code, rm.stream,
        rm.latency_ms, rm.input_tokens, rm.output_tokens, rm.estimated_cost_usd::float8,
-       rm.attempt_count::int, rm.alias, rm.alias_step::int
+       rm.attempt_count::int, rm.alias, rm.alias_step::int, rm.cost_source, rm.ttft_ms
 FROM request_metadata rm
 LEFT JOIN service_tokens st ON st.id = rm.service_token_id AND st.org_id = rm.org_id
 `
@@ -93,7 +99,7 @@ func scanRequests(rows pgx.Rows) ([]requestItem, error) {
 		var rid *string
 		if err := rows.Scan(&rid, &created, &it.TokenName, &it.CanonicalModel, &it.Provider,
 			&it.ProviderModelID, &it.KeyLabel, &it.Status, &it.HTTPStatus, &it.ErrorCode, &it.Stream,
-			&it.LatencyMs, &it.InputTokens, &it.OutputTokens, &it.EstimatedCostUSD, &it.AttemptCount, &it.Alias, &it.AliasStep); err != nil {
+			&it.LatencyMs, &it.InputTokens, &it.OutputTokens, &it.EstimatedCostUSD, &it.AttemptCount, &it.Alias, &it.AliasStep, &it.CostSource, &it.TTFTMs); err != nil {
 			return nil, err
 		}
 		if rid != nil {
@@ -183,8 +189,15 @@ func listRequests(ctx context.Context, db pgQuerier, orgID string, f requestFilt
 	if f.Before != nil {
 		add("rm.created_at < $N", *f.Before)
 	}
+	if f.FailoverOnly {
+		where += " AND rm.attempt_count > 1"
+	}
+	order := " ORDER BY rm.created_at DESC, rm.id DESC"
+	if f.SlowestFirst {
+		order = " ORDER BY rm.latency_ms DESC, rm.created_at DESC"
+	}
 	args = append(args, f.Limit+1)
-	q := requestSelect + where + " ORDER BY rm.created_at DESC, rm.id DESC LIMIT $" + strconv.Itoa(len(args))
+	q := requestSelect + where + order + " LIMIT $" + strconv.Itoa(len(args))
 	rows, err := db.Query(ctx, q, args...)
 	if err != nil {
 		return nil, "", err
@@ -331,13 +344,14 @@ type costRow struct {
 	InputTokens      int64   `json:"input_tokens"`
 	OutputTokens     int64   `json:"output_tokens"`
 	EstimatedCostUSD float64 `json:"estimated_cost_usd"`
+	UnpricedRequests int64   `json:"unpriced_requests"` // had tokens but no price (cost_source unknown)
 }
 
 func costs(ctx context.Context, db pgQuerier, orgID string) ([]costRow, float64, error) {
 	rows, err := db.Query(ctx, `
 		SELECT provider, COALESCE(canonical_model, model), provider_key_label,
 		       COUNT(*), COALESCE(SUM(input_tokens),0)::bigint, COALESCE(SUM(output_tokens),0)::bigint,
-		       COALESCE(SUM(estimated_cost_usd),0)::float8
+		       COALESCE(SUM(estimated_cost_usd),0)::float8, COUNT(*) FILTER (WHERE cost_source = 'unknown')
 		FROM request_metadata
 		WHERE org_id = $1 AND created_at >= NOW() - INTERVAL '30 days'
 		GROUP BY provider, COALESCE(canonical_model, model), provider_key_label
@@ -351,7 +365,7 @@ func costs(ctx context.Context, db pgQuerier, orgID string) ([]costRow, float64,
 	for rows.Next() {
 		var c costRow
 		if err := rows.Scan(&c.Provider, &c.CanonicalModel, &c.KeyLabel, &c.RequestCount,
-			&c.InputTokens, &c.OutputTokens, &c.EstimatedCostUSD); err != nil {
+			&c.InputTokens, &c.OutputTokens, &c.EstimatedCostUSD, &c.UnpricedRequests); err != nil {
 			return nil, 0, err
 		}
 		total += c.EstimatedCostUSD

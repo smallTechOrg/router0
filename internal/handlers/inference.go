@@ -22,6 +22,7 @@ import (
 	"github.com/zer0-router/zer0/internal/keys"
 	"github.com/zer0-router/zer0/internal/metadata"
 	"github.com/zer0-router/zer0/internal/metrics"
+	"github.com/zer0-router/zer0/internal/pricing"
 	"github.com/zer0-router/zer0/internal/providers"
 	"github.com/zer0-router/zer0/internal/routing"
 	"github.com/zer0-router/zer0/internal/tokens"
@@ -288,9 +289,10 @@ type reqState struct {
 	id, orgID, tokenID, requested, canonical string
 	stream                                   bool
 	start                                    time.Time
-	alias                                    string // requested alias ("" = plain model)
-	aliasStep                                int    // index of the alias step that served (-1 = none)
-	maxAttempts                              int    // attempt limit override (0 = executor default)
+	alias                                    string        // requested alias ("" = plain model)
+	aliasStep                                int           // index of the alias step that served (-1 = none)
+	maxAttempts                              int           // attempt limit override (0 = executor default)
+	ttft                                     time.Duration // streamed: request start to first upstream chunk (0 = n/a)
 }
 
 func (h *InferenceHandler) setBaseHeaders(w http.ResponseWriter, rs *reqState, attempts int) {
@@ -384,6 +386,7 @@ type outcome struct {
 	errorCode                                string
 	in, out                                  int
 	cost                                     float64
+	costSource                               pricing.Source
 	attempts                                 []routing.AttemptRecord
 }
 
@@ -406,7 +409,7 @@ func (h *InferenceHandler) finish(rs *reqState, o outcome) {
 	req := metadata.Request{
 		RequestID: rs.id, OrgID: rs.orgID, TokenID: rs.tokenID, CanonicalModel: rs.canonical,
 		Provider: provider, Model: o.providerModel, KeyID: o.keyID, KeyLabel: o.keyLabel,
-		InputTokens: o.in, OutputTokens: o.out, LatencyMs: lat.Milliseconds(), CostUSD: o.cost,
+		InputTokens: o.in, OutputTokens: o.out, LatencyMs: lat.Milliseconds(), CostUSD: o.cost, CostSource: string(o.costSource),
 		Status: o.status, HTTPStatus: o.httpStatus, ErrorCode: o.errorCode, Stream: rs.stream,
 		Attempts: toMetaAttempts(o.attempts, rs.alias != ""), Alias: rs.alias,
 	}
@@ -414,11 +417,16 @@ func (h *InferenceHandler) finish(rs *reqState, o outcome) {
 		st := rs.aliasStep
 		req.AliasStep = &st
 	}
+	if rs.ttft > 0 {
+		ms := rs.ttft.Milliseconds()
+		req.TTFTMs = &ms
+	}
 	h.recorder.Record(req)
 	slog.Info("request_completed", "request_id", rs.id, "org_id", rs.orgID, "token_id", rs.tokenID,
 		"canonical_model", rs.canonical, "alias", rs.alias, "alias_step", rs.aliasStep, "provider", provider, "provider_model_id", o.providerModel,
 		"key_label", o.keyLabel, "attempts", len(o.attempts), "status", o.status, "error_code", o.errorCode,
-		"latency_ms", lat.Milliseconds(), "input_tokens", o.in, "output_tokens", o.out)
+		"latency_ms", lat.Milliseconds(), "ttft_ms", rs.ttft.Milliseconds(), "input_tokens", o.in, "output_tokens", o.out,
+		"cost_usd", o.cost, "cost_source", string(o.costSource))
 }
 
 func (h *InferenceHandler) failEarly(w http.ResponseWriter, rs *reqState, status int, errType, code, message, param string) {
@@ -653,14 +661,11 @@ func (h *InferenceHandler) serveBlocking(w http.ResponseWriter, r *http.Request,
 		"usage": map[string]int{"prompt_tokens": resp.Usage.PromptTokens, "completion_tokens": resp.Usage.CompletionTokens,
 			"total_tokens": resp.Usage.TotalTokens},
 	})
-	cost := resp.Cost
-	if cost <= 0 {
-		cost = h.estimateCost(rs.orgID, res.Winner.Provider, res.Winner.ProviderModelID, resp.Usage.PromptTokens, resp.Usage.CompletionTokens)
-	}
+	est := h.price(rs.orgID, res.Winner.Provider, res.Winner.ProviderModelID, resp.Usage.PromptTokens, resp.Usage.CompletionTokens, resp.Cost)
 	h.finish(rs, outcome{
 		provider: res.Winner.Provider, providerModel: res.Winner.ProviderModelID, keyID: res.Winner.KeyID, keyLabel: res.Winner.KeyLabel,
 		status: "success", httpStatus: http.StatusOK, in: resp.Usage.PromptTokens, out: resp.Usage.CompletionTokens,
-		cost: cost, attempts: res.Attempts,
+		cost: est.CostUSD, costSource: est.Source, attempts: res.Attempts,
 	})
 }
 
@@ -730,7 +735,9 @@ func (h *InferenceHandler) serveStream(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 
-	// Commit: from here on there is no failover.
+	// Commit: from here on there is no failover. The first upstream chunk has
+	// arrived, so this is the request's time to first token.
+	rs.ttft = time.Since(rs.start)
 	win := res.Winner
 	rs.adoptWinner(win)
 	h.setBaseHeaders(w, rs, len(res.Attempts))
@@ -746,10 +753,17 @@ func (h *InferenceHandler) serveStream(w http.ResponseWriter, r *http.Request, r
 	created := time.Now().Unix()
 	sentRole := false
 	var usage *providers.Usage
+	var reportedCost float64
 	emit := func(c providers.ChatChunk) {
 		if c.Usage != nil {
 			u := *c.Usage
 			usage = &u
+			if u.Cost > 0 {
+				reportedCost = u.Cost
+			}
+		}
+		if c.Cost > 0 {
+			reportedCost = c.Cost
 		}
 		usageOnly := c.Usage != nil && c.Content == "" && len(c.ToolCalls) == 0 && c.FinishReason == ""
 		if !usageOnly {
@@ -816,8 +830,9 @@ loop:
 	}
 	if usage != nil {
 		o.in, o.out = usage.PromptTokens, usage.CompletionTokens
-		o.cost = h.estimateCost(rs.orgID, win.Provider, win.ProviderModelID, o.in, o.out)
 	}
+	est := h.price(rs.orgID, win.Provider, win.ProviderModelID, o.in, o.out, reportedCost)
+	o.cost, o.costSource = est.CostUSD, est.Source
 	h.finish(rs, o)
 }
 
@@ -833,18 +848,17 @@ func mustJSON(v any) []byte {
 	return b
 }
 
-// estimateCost prices a request from router0's static table, falling back to
-// the org catalog's per-model prices (e.g. from the provider's model listing).
-// Budgets are built on these estimates.
-func (h *InferenceHandler) estimateCost(orgID, provider, model string, in, out int) float64 {
-	if c := metadata.EstimateCost(provider, model, in, out); c > 0 || h.pricing == nil {
-		return c
+// price estimates a request's cost (internal/pricing): the provider-reported
+// cost, else the org catalog's per-model listing price, else router0's built-in
+// table, else unknown (0, shown as "unpriced"). Budgets are built on these.
+func (h *InferenceHandler) price(orgID, provider, model string, in, out int, reported float64) pricing.Estimate {
+	var cat pricing.CatalogPricer
+	if h.pricing != nil {
+		cat = func(orgID, provider, model string) (float64, float64, bool) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			return h.pricing.Pricing(ctx, orgID, provider, model)
+		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	pin, pout, ok := h.pricing.Pricing(ctx, orgID, provider, model)
-	if !ok {
-		return 0
-	}
-	return (float64(in)*pin + float64(out)*pout) / 1e6
+	return pricing.Request(orgID, provider, model, in, out, reported, time.Now(), cat)
 }

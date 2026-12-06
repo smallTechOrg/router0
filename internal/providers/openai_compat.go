@@ -86,9 +86,19 @@ type openAIChoice struct {
 }
 
 type openAIUsage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	PromptTokens     int      `json:"prompt_tokens"`
+	CompletionTokens int      `json:"completion_tokens"`
+	TotalTokens      int      `json:"total_tokens"`
+	Cost             flexCost `json:"cost"` // OpenRouter-style usage.cost (USD), when the provider reports it
+}
+
+// toUsage converts wire usage; top is a top-level/chunk-level `cost` field.
+func (u *openAIUsage) toUsage(top flexCost) *Usage {
+	out := &Usage{PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, TotalTokens: u.TotalTokens, Cost: float64(u.Cost)}
+	if out.Cost <= 0 {
+		out.Cost = float64(top)
+	}
+	return out
 }
 
 type openAIResponse struct {
@@ -96,7 +106,7 @@ type openAIResponse struct {
 	Model   string         `json:"model"`
 	Choices []openAIChoice `json:"choices"`
 	Usage   openAIUsage    `json:"usage"`
-	Cost    float64        `json:"cost"`
+	Cost    flexCost       `json:"cost"`
 }
 
 func parseRateLimitHeaders(h http.Header) *RateLimitHeaders {
@@ -199,6 +209,7 @@ func doOpenAIComplete(ctx context.Context, baseURL, apiKey string, req *ChatRequ
 	if pe := classify200(cls, resp.Header, raw); pe != nil {
 		return nil, pe
 	}
+	observeResponseFields(httpReq.URL.Host, "response", raw)
 	var r openAIResponse
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, &ProviderError{Class: ErrorClassTransient, HTTP: resp.StatusCode, Code: "invalid_response", Message: "provider returned an unparseable response"}
@@ -220,8 +231,8 @@ func doOpenAIComplete(ctx context.Context, baseURL, apiKey string, req *ChatRequ
 		Content:      content,
 		ToolCalls:    toolCalls,
 		FinishReason: finishReason,
-		Usage:        Usage{PromptTokens: r.Usage.PromptTokens, CompletionTokens: r.Usage.CompletionTokens, TotalTokens: r.Usage.TotalTokens},
-		Cost:         r.Cost,
+		Usage:        *r.Usage.toUsage(r.Cost),
+		Cost:         r.Usage.toUsage(r.Cost).Cost,
 		RateLimit:    parseRateLimitHeaders(resp.Header),
 	}, nil
 }
@@ -277,6 +288,7 @@ func doOpenAIStream(ctx context.Context, baseURL, apiKey string, req *ChatReques
 					FinishReason string      `json:"finish_reason"`
 				} `json:"choices"`
 				Usage *openAIUsage    `json:"usage"`
+				Cost  flexCost        `json:"cost"`
 				Error json.RawMessage `json:"error"`
 			}
 			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
@@ -293,8 +305,10 @@ func doOpenAIStream(ctx context.Context, baseURL, apiKey string, req *ChatReques
 				out.FinishReason = chunk.Choices[0].FinishReason
 			}
 			if chunk.Usage != nil {
-				out.Usage = &Usage{PromptTokens: chunk.Usage.PromptTokens, CompletionTokens: chunk.Usage.CompletionTokens, TotalTokens: chunk.Usage.TotalTokens}
+				out.Usage = chunk.Usage.toUsage(chunk.Cost)
+				observeResponseFields(httpReq.URL.Host, "stream_usage_chunk", []byte(data))
 			}
+			out.Cost = float64(chunk.Cost)
 			if !send(out) {
 				return
 			}

@@ -55,7 +55,8 @@ func TestPGStoreUsageScopedToOrg(t *testing.T) {
 	if len(res.Rows) != 1 || res.Rows[0].Key != "m1" || res.Rows[0].Requests != 2 || res.Rows[0].Errors != 1 || !res.Truncated {
 		t.Fatalf("rows: %+v", res)
 	}
-	if res.Total.Requests != 3 || res.Total.EstimatedCostUSD != 2.25 {
+	// Cost counts successful requests only (as budgets do): the error row's 0.5 is not spend.
+	if res.Total.Requests != 3 || res.Total.EstimatedCostUSD != 1.75 {
 		t.Fatalf("total: %+v", res.Total)
 	}
 	res, err = st.Usage(ctx, a, now.Add(-time.Hour), now.Add(time.Hour), "token", UsageFilter{}, 10)
@@ -229,7 +230,7 @@ func TestPGStoreRicherReadsScopedToOrg(t *testing.T) {
 	}
 
 	// reliability
-	rel, err := st.Reliability(ctx, a.org, from, to, 10)
+	rel, err := st.Reliability(ctx, a.org, from, to, UsageFilter{}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,21 +262,21 @@ func TestPGStoreRicherReadsScopedToOrg(t *testing.T) {
 			t.Errorf("unexpected failure row (other org?): %+v", f)
 		}
 	}
-	if rel, err = st.Reliability(ctx, a.org, from, to, 1); err != nil || !rel.Truncated || len(rel.Failures) != 1 || len(rel.Providers) != 1 {
+	if rel, err = st.Reliability(ctx, a.org, from, to, UsageFilter{}, 1); err != nil || !rel.Truncated || len(rel.Failures) != 1 || len(rel.Providers) != 1 {
 		t.Fatalf("limit: %+v %v", rel, err)
 	}
 	// empty window: zero counts, no latency, no error
-	rel, err = st.Reliability(ctx, a.org, from.Add(-48*time.Hour), from, 10)
+	rel, err = st.Reliability(ctx, a.org, from.Add(-48*time.Hour), from, UsageFilter{}, 10)
 	if err != nil || rel.Summary.Requests != 0 || rel.Summary.SuccessLatencyMs != nil || len(rel.Providers) != 0 {
 		t.Fatalf("empty: %+v %v", rel, err)
 	}
 	// an org id that is not a uuid is an error, not someone else's data
-	if _, err := st.Reliability(ctx, "not-a-uuid", from, to, 10); err == nil {
+	if _, err := st.Reliability(ctx, "not-a-uuid", from, to, UsageFilter{}, 10); err == nil {
 		t.Fatal("bad org id must fail")
 	}
 
 	// and B sees only B
-	relB, err := st.Reliability(ctx, b.org, from, to, 10)
+	relB, err := st.Reliability(ctx, b.org, from, to, UsageFilter{}, 10)
 	if err != nil || relB.Summary.Requests != 2 || len(relB.FinalErrors) != 1 || relB.FinalErrors[0].ErrorCode != "b_only" {
 		t.Fatalf("B: %+v %v", relB, err)
 	}

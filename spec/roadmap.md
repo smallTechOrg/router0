@@ -303,6 +303,16 @@ Optional smoke: `TestSmokeOpenRouterBalance` (needs `TEST_OPENROUTER_KEY`): the 
 - **Dashboard:** Aliases page; Catalog's alias card becomes a summary; Requests shows the alias and step (dashboard.md).
 - **Tests:** `internal/routing/alias_test.go`, `internal/catalog/alias_steps_db_test.go`, `internal/db/migrate_alias_test.go`, `internal/providers/caps_test.go`, `internal/handlers/inference_alias_test.go`, `internal/mcp/pgstore_test.go`, `internal/integration/phase7_test.go` (ordered failover with headers, round-robin spread, seeded weighted split, capability rejection and skipping, API validation and roles, token allowlists).
 
+## Phase 8: Analytics and corrected pricing (SMA-159)
+
+**Goal:** costs are right (a Mesh API request is no longer $0) and say where they came from; every org member gets an Analytics page; Zer0 can answer usage, failure and latency questions through MCP; the request log is export-ready.
+
+- **Pricing:** `internal/pricing` (provider-reported cost → catalog listing price → built-in table → unknown), `cost_source` per request; provider adapters read `usage.cost`/`cost` (number or string) and Mesh API listing prices; static adapter price tables moved into the built-in table (data.md › Cost Estimation).
+- **Data:** migration `000028_analytics_pricing` (`cost_source`, `ttft_ms`, two indexes, catalog price clean-up, `cost_backfills`); the start-up cost backfill (`internal/metadata/backfill.go`) and hourly straggler re-pricing; request log schema documented for export (data.md).
+- **Analytics:** `internal/analytics` (shared queries), `GET /api/analytics`, `GET /api/analytics/agents/{token_id}` (api.md), dashboard Analytics page and agent drilldown (dashboard.md); Requests and Costs show unpriced requests.
+- **MCP:** filters on alias and token-name prefix, `yesterday`, `unpriced_requests`, `get_reliability` per-model failures and attempt details, new `get_latency` (api.md › MCP).
+- **Tests:** `internal/pricing/pricing_test.go`, `internal/providers/cost_test.go`, `internal/providers/meshapi_listing_test.go`, `internal/metadata/backfill_test.go`, `internal/analytics/analytics_db_test.go`, `internal/mcp/server_test.go` (the three example questions), `internal/integration/phase8_test.go` (catalog and table cost sources, TTFT, analytics API for a member, drilldown, org isolation).
+
 ---
 
 ## Self-Review

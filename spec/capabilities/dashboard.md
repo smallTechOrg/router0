@@ -67,6 +67,24 @@ Sidebar entry after Catalog. Read-only for members (no New / Edit / Delete contr
 - **Warnings** returned by a save are shown in an amber box until dismissed.
 - **Delete** asks inline (Delete? Callers get 404 · Delete · Cancel), no browser dialog.
 
+### Analytics (`/dashboard/analytics`) — SMA-159
+
+Sidebar entry before Costs. Every org member sees it; it only reads (budgets and settings stay owner/admin on their own pages). Data from `GET /api/analytics` (api.md › Analytics).
+
+- **Filter row** above everything: time range buttons 24h · 7d (default) · 30d · Custom (UTC date pickers, `to` inclusive), then Agent (service token), Model, Provider and Alias selects filled with the values seen in the window, and Clear filters.
+- **Headline tiles:** estimated spend in the window (with the unpriced count, amber when > 0), month to date with the month-end projection (method in the tooltip), requests with error rate and failovers, tokens in/out, latency p50/p95, time to first token p50/p95 with the streamed-request count.
+- **Spend and tokens over time:** two stacked bar charts (hourly up to 48 h, else daily) split by Agent · Model · Provider · Alias (toggle). Charts are plain SVG: categorical colours in a fixed order (validated for the dark surface), the top seven keys by spend keep their colour across both charts, the rest fold into "Other"; a legend for two or more series and a hover tooltip per bar with the breakdown and total.
+- **Error rate over time:** single line with a hover crosshair; the tooltip adds requests, errors and failovers.
+- **Breakdown tables** by agent (names link to the drilldown), model, provider and alias: requests, errors (rate), tokens, estimated cost with "+N unpriced", share bar.
+- **Latency by model and provider:** p50/p95 latency, p50/p95 TTFT, streamed count.
+- **Failovers:** failed and skipped attempts by provider, provider model, error type, HTTP status and provider code (attempts, recovered/affected requests, last seen); what callers received (final error codes); recent requests that failed over with their trail.
+
+Unpriced (cost source `unknown`) is never shown as $0: tables and tiles show "+N unpriced", the Requests page shows an "unpriced" badge in its Est. cost column (tooltip: the cost source), and the Costs page marks rows with unpriced requests.
+
+### Agent drilldown (`/dashboard/analytics/agents/{token id}`) — SMA-159
+
+From the Agent table. Same filter row (without the agent select). Tiles: spend in the window (+unpriced), the token's budget bar for this month (`SpendBar`) with the projection, requests/errors/failovers, latency and TTFT. Spend per bucket by model (stacked bars), models used (per model @ provider, with share), latency by model and provider, failed and skipped attempts, what it received, the 10 slowest successful requests and the 10 most recent failed requests, each with its failover trail. Data from `GET /api/analytics/agents/{token_id}`.
+
 ### Costs (`/dashboard/costs`) — existing, org-scoped; P3 adds per-key month-to-date spend vs budget bars.
 
 ### Admin (`/dashboard/admin`) — organizations and users (the invite form is removed: access comes from Zer0 roles).

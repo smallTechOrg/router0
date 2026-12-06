@@ -214,6 +214,10 @@ export interface RequestLog {
   input_tokens: number | null;
   output_tokens: number | null;
   estimated_cost_usd: number | null;
+  /** Where the cost came from; 'unknown' = no price (shown as "unpriced"), null = nothing to price. */
+  cost_source?: 'provider' | 'catalog' | 'table' | 'unknown' | null;
+  /** Streamed requests: ms to the first token. */
+  ttft_ms?: number | null;
   attempt_count: number;
   /** Requested alias (null for a plain model) and the step that served it. */
   alias?: string | null;
@@ -384,6 +388,107 @@ export const listRequests = (token: string, q: RequestsQuery = {}) =>
 export const getRequest = (token: string, requestId: string) =>
   request<RequestLog>(`/api/requests/${encodeURIComponent(requestId)}`, { token });
 export const getCosts = (token: string) => request<CostsResponse>('/api/costs', { token });
+
+// ---------- Analytics ----------
+
+export interface Percentiles { p50: number | null; p95: number | null }
+export interface AnalyticsStats {
+  key?: string;
+  requests: number;
+  errors: number;
+  error_rate: number;
+  input_tokens: number;
+  output_tokens: number;
+  estimated_cost_usd: number;
+  unpriced_requests: number;
+  failover_requests: number;
+  recovered_by_failover: number;
+  latency_ms: Percentiles;
+  ttft_ms: Percentiles;
+  streamed_requests: number;
+}
+export interface AnalyticsPoint {
+  start: string;
+  key?: string;
+  requests: number;
+  errors: number;
+  input_tokens: number;
+  output_tokens: number;
+  estimated_cost_usd: number;
+  unpriced_requests: number;
+  failover_requests: number;
+}
+export interface AnalyticsMonth {
+  month: string;
+  spend_usd: number;
+  projected_usd: number;
+  days_elapsed: number;
+  days_in_month: number;
+  unpriced_requests: number;
+  method: string;
+}
+export interface AnalyticsFailure {
+  provider: string;
+  model: string;
+  outcome: string;
+  error_type: string;
+  http_status: number | null;
+  provider_error_code: string | null;
+  count: number;
+  requests: number;
+  recovered: number;
+  last_at: string;
+}
+export interface AnalyticsFinalError { error_code: string; http_status?: number; count: number }
+export type AnalyticsGroup = 'token' | 'model' | 'provider' | 'alias';
+export interface AnalyticsQuery {
+  range?: '24h' | '7d' | '30d' | '';
+  from?: string;
+  to?: string;
+  token_id?: string;
+  model?: string;
+  provider?: string;
+  alias?: string;
+  group_by?: AnalyticsGroup;
+}
+export interface AnalyticsOverview {
+  range: string;
+  from: string;
+  to: string;
+  bucket: 'hour' | 'day';
+  group_by: AnalyticsGroup;
+  totals: AnalyticsStats;
+  month: AnalyticsMonth;
+  series: AnalyticsPoint[];
+  series_by_group: AnalyticsPoint[];
+  breakdown: Record<AnalyticsGroup, AnalyticsStats[]>;
+  latency: AnalyticsStats[];
+  failures: AnalyticsFailure[];
+  final_errors: AnalyticsFinalError[];
+  recent_failovers: RequestLog[];
+  options: { tokens: { id: string; name: string; revoked: boolean }[]; models: string[]; providers: string[]; aliases: string[] };
+}
+export interface AgentAnalytics {
+  range: string;
+  from: string;
+  to: string;
+  bucket: 'hour' | 'day';
+  token: { id: string; name: string; revoked: boolean; monthly_budget_usd: number | null; month_spend_usd: number };
+  totals: AnalyticsStats;
+  month: AnalyticsMonth;
+  series: AnalyticsPoint[];
+  series_by_model: AnalyticsPoint[];
+  models: AnalyticsStats[];
+  final_errors: AnalyticsFinalError[];
+  failures: AnalyticsFailure[];
+  slowest: RequestLog[];
+  recent_failed: RequestLog[];
+}
+
+export const getAnalytics = (token: string, q: AnalyticsQuery) =>
+  request<AnalyticsOverview>('/api/analytics', { token, query: { ...q } });
+export const getAgentAnalytics = (token: string, tokenId: string, q: AnalyticsQuery) =>
+  request<AgentAnalytics>(`/api/analytics/agents/${encodeURIComponent(tokenId)}`, { token, query: { ...q } });
 
 // ---------- Admin (platform) ----------
 

@@ -105,6 +105,9 @@ type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
+	// Cost is the request's cost in USD as reported by the provider (usage.cost
+	// or a top-level cost field); 0 = not reported. Never sent to clients.
+	Cost float64 `json:"-"`
 }
 
 // RateLimitHeaders holds rate limit information parsed from provider response headers.
@@ -126,7 +129,7 @@ type ChatResponse struct {
 	ToolCalls    []ToolCall        `json:"tool_calls,omitempty"`
 	FinishReason string            `json:"finish_reason,omitempty"`
 	Usage        Usage             `json:"usage"`
-	Cost         float64           `json:"cost,omitempty"` // OpenRouter reports this directly
+	Cost         float64           `json:"cost,omitempty"` // provider-reported USD cost (usage.cost or cost); 0 = not reported
 	RateLimit    *RateLimitHeaders `json:"-"`
 }
 
@@ -140,6 +143,9 @@ type ChatChunk struct {
 	Done         bool       `json:"done"`
 	// Usage is set on the final usage-only chunk (stream_options.include_usage).
 	Usage *Usage `json:"usage,omitempty"`
+	// Cost is a chunk-level provider-reported cost in USD (Mesh API streams
+	// `cost` on its chunks); 0 = none.
+	Cost float64 `json:"-"`
 	// Err is set when the stream failed after it started (SSE error event,
 	// premature EOF, read error). No further chunks follow an Err chunk.
 	Err *ProviderError `json:"-"`

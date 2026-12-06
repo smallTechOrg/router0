@@ -3,11 +3,13 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/zer0-router/zer0/internal/analytics"
 	"github.com/zer0-router/zer0/internal/catalog"
 	"github.com/zer0-router/zer0/internal/keys"
 )
@@ -135,83 +137,66 @@ func (s *PGStore) Keys(ctx context.Context, orgID string) ([]KeyInfo, error) {
 	return out, nil
 }
 
-var usageGroupExpr = map[string]string{
-	"model":    `COALESCE(rm.canonical_model, rm.model)`,
-	"provider": `rm.provider`,
-	"token":    `COALESCE(t.name, '(no token)')`,
+func (s *PGStore) filter(orgID string, from, to time.Time, f UsageFilter) analytics.Filter {
+	return analytics.Filter{OrgID: orgID, From: from, To: to, TokenName: f.Token, Model: f.Model, Provider: f.Provider, Alias: f.Alias}
 }
 
-// usageFrom is the shared FROM/WHERE of the usage queries: $1 org, $2 from, $3 to,
-// $4 token name, $5 canonical model, $6 provider (” = no filter). The token join is
-// pinned to the row's org, so a name can never match another org's token.
-const usageFrom = `
-		  FROM request_metadata rm
-		  LEFT JOIN service_tokens t ON t.id = rm.service_token_id AND t.org_id = rm.org_id
-		 WHERE rm.org_id = $1 AND rm.created_at >= $2 AND rm.created_at < $3
-		   AND ($4 = '' OR t.name = $4)
-		   AND ($5 = '' OR COALESCE(rm.canonical_model, rm.model) = $5)
-		   AND ($6 = '' OR rm.provider = $6)`
+func usageRow(st analytics.Stats) UsageRow {
+	return UsageRow{Key: st.Key, Requests: st.Requests, Errors: st.Errors, InputTokens: st.InputTokens, OutputTokens: st.OutputTokens,
+		EstimatedCostUSD: st.EstimatedCostUSD, UnpricedRequests: st.UnpricedRequests}
+}
 
-const usageCols = `COUNT(*), COUNT(*) FILTER (WHERE rm.status = 'error'),
-		       COALESCE(SUM(rm.input_tokens),0)::bigint, COALESCE(SUM(rm.output_tokens),0)::bigint,
-		       COALESCE(SUM(rm.estimated_cost_usd),0)::float8`
-
+// Usage groups by "model", "token" (service-token name), "provider" or "alias"
+// with the dashboard's analytics query.
 func (s *PGStore) Usage(ctx context.Context, orgID string, from, to time.Time, groupBy string, f UsageFilter, limit int) (UsageResult, error) {
-	expr, ok := usageGroupExpr[groupBy]
-	if !ok {
+	if groupBy != "model" && groupBy != "token" && groupBy != "provider" && groupBy != "alias" {
 		return UsageResult{}, userError("bad group_by")
 	}
-	// expr comes from the fixed map above, never from input.
-	q := `SELECT ` + expr + ` AS k, ` + usageCols + usageFrom + `
-		 GROUP BY k ORDER BY 6 DESC, 2 DESC, 1`
-	rows, err := s.pool.Query(ctx, q, orgID, from, to, f.Token, f.Model, f.Provider)
+	flt := s.filter(orgID, from, to, f)
+	rows, truncated, err := analytics.Breakdown(ctx, s.pool, flt, groupBy, limit)
 	if err != nil {
 		return UsageResult{}, err
 	}
-	defer rows.Close()
-	var res UsageResult
-	res.Total.Key = "total"
-	for rows.Next() {
-		var r UsageRow
-		if err := rows.Scan(&r.Key, &r.Requests, &r.Errors, &r.InputTokens, &r.OutputTokens, &r.EstimatedCostUSD); err != nil {
-			return UsageResult{}, err
-		}
-		res.Total.Requests += r.Requests
-		res.Total.Errors += r.Errors
-		res.Total.InputTokens += r.InputTokens
-		res.Total.OutputTokens += r.OutputTokens
-		res.Total.EstimatedCostUSD += r.EstimatedCostUSD
-		if len(res.Rows) < limit {
-			res.Rows = append(res.Rows, r)
-		} else {
-			res.Truncated = true
-		}
+	tot, err := analytics.Totals(ctx, s.pool, flt)
+	if err != nil {
+		return UsageResult{}, err
 	}
-	return res, rows.Err()
+	res := UsageResult{Truncated: truncated, Total: usageRow(tot)}
+	res.Total.Key = "total"
+	for _, r := range rows {
+		res.Rows = append(res.Rows, usageRow(r))
+	}
+	return res, nil
 }
 
 func (s *PGStore) UsageSeries(ctx context.Context, orgID string, from, to time.Time, bucket string, f UsageFilter) ([]UsageBucket, error) {
 	if bucket != "hour" && bucket != "day" {
 		return nil, userError("bad bucket")
 	}
-	// bucket is one of the two literals checked above, never raw input.
-	q := `SELECT date_trunc('` + bucket + `', rm.created_at AT TIME ZONE 'UTC') AS b, ` + usageCols + usageFrom + `
-		 GROUP BY b ORDER BY b`
-	rows, err := s.pool.Query(ctx, q, orgID, from, to, f.Token, f.Model, f.Provider)
+	pts, err := analytics.Series(ctx, s.pool, s.filter(orgID, from, to, f), bucket, "")
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []UsageBucket
-	for rows.Next() {
-		var b UsageBucket
-		if err := rows.Scan(&b.Start, &b.Requests, &b.Errors, &b.InputTokens, &b.OutputTokens, &b.EstimatedCostUSD); err != nil {
-			return nil, err
-		}
-		b.Start = time.Date(b.Start.Year(), b.Start.Month(), b.Start.Day(), b.Start.Hour(), 0, 0, 0, time.UTC)
-		out = append(out, b)
+	out := make([]UsageBucket, 0, len(pts))
+	for _, p := range pts {
+		out = append(out, UsageBucket{Start: p.Start, UsageRow: UsageRow{Requests: p.Requests, Errors: p.Errors, InputTokens: p.InputTokens,
+			OutputTokens: p.OutputTokens, EstimatedCostUSD: p.EstimatedCostUSD, UnpricedRequests: p.UnpricedRequests}})
 	}
-	return out, rows.Err()
+	return out, nil
+}
+
+// Latency returns latency and time-to-first-token percentiles per group
+// ("model_provider" default, "model", "provider", "token", "alias").
+func (s *PGStore) Latency(ctx context.Context, orgID string, from, to time.Time, groupBy string, f UsageFilter, limit int) ([]analytics.Stats, bool, error) {
+	if !analytics.ValidGroup(groupBy) {
+		return nil, false, userError("bad group_by")
+	}
+	return analytics.Breakdown(ctx, s.pool, s.filter(orgID, from, to, f), groupBy, limit)
+}
+
+// MatchedTokens lists the service-token names a token filter matches.
+func (s *PGStore) MatchedTokens(ctx context.Context, orgID, name string) ([]string, error) {
+	return analytics.MatchedTokens(ctx, s.pool, orgID, name)
 }
 
 func (s *PGStore) KeyBurn(ctx context.Context, orgID string, from, to time.Time) (map[string]KeyBurn, error) {
@@ -237,7 +222,7 @@ func (s *PGStore) KeyBurn(ctx context.Context, orgID string, from, to time.Time)
 	return out, rows.Err()
 }
 
-const latencyCols = `percentile_cont(ARRAY[0.5,0.9,0.95,0.99]) WITHIN GROUP (ORDER BY latency_ms) FILTER (WHERE %s)`
+const latencyCols = `percentile_cont(ARRAY[0.5,0.9,0.95,0.99]) WITHIN GROUP (ORDER BY %[2]slatency_ms) FILTER (WHERE %[1]s)`
 
 func toLatency(p []float64) *Latency {
 	if len(p) != 4 {
@@ -246,19 +231,34 @@ func toLatency(p []float64) *Latency {
 	return &Latency{P50: int64(p[0] + 0.5), P90: int64(p[1] + 0.5), P95: int64(p[2] + 0.5), P99: int64(p[3] + 0.5)}
 }
 
+// attemptsFrom joins attempts to their request (for the request filters) and token.
+const attemptsFrom = `
+		  FROM request_attempts ra
+		  JOIN request_metadata rm ON rm.zer0_request_id = ra.zer0_request_id AND rm.org_id = ra.org_id
+		  LEFT JOIN service_tokens t ON t.id = rm.service_token_id AND t.org_id = rm.org_id`
+
 // Reliability reads request_metadata (one row per request) and request_attempts
 // (one row per provider key tried or skipped), both filtered by org_id.
-func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.Time, limit int) (ReliabilityResult, error) {
+func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.Time, f UsageFilter, limit int) (ReliabilityResult, error) {
 	var res ReliabilityResult
 	var lat []float64
+	flt := s.filter(orgID, from, to, f)
+	// Attempt-level lists filter the attempt's provider, not the serving one.
+	reqFlt := flt
+	reqFlt.Provider = ""
+	w, args := flt.Where()
+	rw, rargs := reqFlt.Where()
+	pArg := ""
+	if f.Provider != "" {
+		rargs = append(rargs, f.Provider)
+		pArg = fmt.Sprintf(" AND ra.provider = $%d", len(rargs))
+	}
 	err := s.pool.QueryRow(ctx, `
-		SELECT COUNT(*), COUNT(*) FILTER (WHERE status = 'error'),
-		       COUNT(*) FILTER (WHERE attempt_count > 1),
-		       COUNT(*) FILTER (WHERE attempt_count > 1 AND status = 'success'),
-		       COUNT(*) FILTER (WHERE attempt_count > 1 AND status = 'error'),
-		       `+fmt.Sprintf(latencyCols, `status = 'success'`)+`
-		  FROM request_metadata
-		 WHERE org_id = $1 AND created_at >= $2 AND created_at < $3`, orgID, from, to).
+		SELECT COUNT(*), COUNT(*) FILTER (WHERE rm.status = 'error'),
+		       COUNT(*) FILTER (WHERE rm.attempt_count > 1),
+		       COUNT(*) FILTER (WHERE rm.attempt_count > 1 AND rm.status = 'success'),
+		       COUNT(*) FILTER (WHERE rm.attempt_count > 1 AND rm.status = 'error'),
+		       `+fmt.Sprintf(latencyCols, `rm.status = 'success'`, "rm.")+analytics.FromClause+w, args...).
 		Scan(&res.Summary.Requests, &res.Summary.Errors, &res.Summary.FailoverRequests,
 			&res.Summary.RecoveredByFailover, &res.Summary.FailedAfterFailover, &lat)
 	if err != nil {
@@ -267,10 +267,8 @@ func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.T
 	res.Summary.SuccessLatencyMs = toLatency(lat)
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT COALESCE(error_code, '(none)'), COALESCE(http_status, 0)::int, COUNT(*)
-		  FROM request_metadata
-		 WHERE org_id = $1 AND created_at >= $2 AND created_at < $3 AND status = 'error'
-		 GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2 LIMIT $4`, orgID, from, to, limit+1)
+		SELECT COALESCE(rm.error_code, '(none)'), COALESCE(rm.http_status, 0)::int, COUNT(*)`+analytics.FromClause+w+` AND rm.status = 'error'
+		 GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2 LIMIT `+fmt.Sprint(limit+1), args...)
 	if err != nil {
 		return res, err
 	}
@@ -292,12 +290,10 @@ func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.T
 	}
 
 	rows, err = s.pool.Query(ctx, `
-		SELECT provider, COUNT(*) FILTER (WHERE outcome = 'success'), COUNT(*) FILTER (WHERE outcome = 'error'),
-		       COUNT(*) FILTER (WHERE outcome = 'skipped'),
-		       `+fmt.Sprintf(latencyCols, `outcome = 'success'`)+`
-		  FROM request_attempts
-		 WHERE org_id = $1 AND created_at >= $2 AND created_at < $3
-		 GROUP BY provider ORDER BY COUNT(*) DESC, provider LIMIT $4`, orgID, from, to, limit+1)
+		SELECT ra.provider, COUNT(*) FILTER (WHERE ra.outcome = 'success'), COUNT(*) FILTER (WHERE ra.outcome = 'error'),
+		       COUNT(*) FILTER (WHERE ra.outcome = 'skipped'),
+		       `+fmt.Sprintf(latencyCols, `ra.outcome = 'success'`, "ra.")+attemptsFrom+rw+pArg+`
+		 GROUP BY ra.provider ORDER BY COUNT(*) DESC, ra.provider LIMIT `+fmt.Sprint(limit+1), rargs...)
 	if err != nil {
 		return res, err
 	}
@@ -321,11 +317,10 @@ func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.T
 	}
 
 	rows, err = s.pool.Query(ctx, `
-		SELECT provider, outcome,
-		       COALESCE(CASE WHEN outcome = 'skipped' THEN skip_reason ELSE error_class END, '(unknown)'), COUNT(*)
-		  FROM request_attempts
-		 WHERE org_id = $1 AND created_at >= $2 AND created_at < $3 AND outcome <> 'success'
-		 GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2, 3 LIMIT $4`, orgID, from, to, limit+1)
+		SELECT ra.provider, ra.outcome,
+		       COALESCE(CASE WHEN ra.outcome = 'skipped' THEN ra.skip_reason ELSE ra.error_class END, '(unknown)'), COUNT(*)`+
+		attemptsFrom+rw+pArg+` AND ra.outcome <> 'success'
+		 GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2, 3 LIMIT `+fmt.Sprint(limit+1), rargs...)
 	if err != nil {
 		return res, err
 	}
@@ -341,5 +336,33 @@ func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.T
 			res.Truncated = true
 		}
 	}
-	return res, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return res, err
+	}
+	// Per model and provider: which failed most (final errors of requests the
+	// model served or was asked for) and the upstream attempt failures in detail.
+	models, trunc, err := analytics.Breakdown(ctx, s.pool, flt, "model_provider", 0)
+	if err != nil {
+		return res, err
+	}
+	sort.SliceStable(models, func(i, j int) bool { return models[i].Errors > models[j].Errors })
+	for _, m := range models {
+		if m.Errors == 0 {
+			continue
+		}
+		if len(res.Models) >= limit {
+			trunc = true
+			break
+		}
+		res.Models = append(res.Models, ModelReliability{Model: m.Key, Requests: m.Requests, Errors: m.Errors, ErrorRate: m.ErrorRate})
+	}
+	res.Truncated = res.Truncated || trunc
+	fails, trunc, err := analytics.Failures(ctx, s.pool, flt, limit)
+	if err != nil {
+		return res, err
+	}
+	res.AttemptDetails = fails
+	res.Truncated = res.Truncated || trunc
+	return res, nil
 }

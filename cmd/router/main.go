@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/zer0-router/zer0/internal/catalog"
 	"github.com/zer0-router/zer0/internal/db"
 	"github.com/zer0-router/zer0/internal/keys"
 	"github.com/zer0-router/zer0/internal/metadata"
@@ -92,6 +93,11 @@ func main() {
 	// ── Gateway ──────────────────────────────────────────────────────────────
 	app := server.Build(server.Deps{Pool: pool, JWTSecret: jwtSecret, Zer0: &zcfg})
 
+	// Cost backfill (SMA-159): re-price the request log with corrected prices,
+	// once, before serving (Cloud Run grants CPU during start-up, not between
+	// requests). Runs before the scheduler so its own catalog refresh is not raced.
+	runCostBackfill(ctx, pool, app.Catalog, app.Discovery)
+
 	// Background jobs: catalog refresh (startup pass for never-refreshed pairs,
 	// then periodic) and hourly sweep of expired key-state rows.
 	app.Scheduler.Start(ctx)
@@ -111,6 +117,7 @@ func main() {
 				} else if n > 0 {
 					slog.Info("keystate: swept expired rows", "count", n)
 				}
+				repriceStragglers(ctx, pool, app.Catalog)
 				reconcileSpend(ctx, pool)
 			}
 		}
@@ -173,5 +180,60 @@ func reconcileSpend(ctx context.Context, pool *pgxpool.Pool) {
 		slog.Warn("spend: reconcile failed", "error", err)
 	} else if n > 0 {
 		slog.Info("spend: reconciled key counters", "count", n)
+	}
+}
+
+// listingPricedProviders are the providers whose model listing carries prices
+// (stored in the catalog). Their catalogs are refreshed before the backfill.
+var listingPricedProviders = map[string]bool{"meshapi": true, "openrouter": true, "together": true}
+
+// runCostBackfill runs the versioned cost backfill if it has not finished. It
+// first refreshes the catalogs that carry listing prices; if any refresh fails
+// it skips (recorded as partial) and retries at the next start, so rows are
+// never priced from the built-in table when a listing price exists.
+func runCostBackfill(ctx context.Context, pool *pgxpool.Pool, cat *catalog.Repository, disc *catalog.Discovery) {
+	pending, err := metadata.BackfillPending(ctx, pool, metadata.CostBackfillName)
+	if err != nil {
+		slog.Warn("cost backfill: status check failed; skipped", "error", err)
+		return
+	}
+	if !pending {
+		return
+	}
+	bctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	pairs, err := cat.AllOrgProviders(bctx, false)
+	if err != nil {
+		slog.Warn("cost backfill: list catalogs failed; skipped", "error", err)
+		metadata.MarkBackfillSkipped(ctx, pool, metadata.CostBackfillName, "list catalogs failed")
+		return
+	}
+	for _, p := range pairs {
+		if !listingPricedProviders[p.Provider] {
+			continue
+		}
+		n, err := disc.RefreshProvider(bctx, p.OrgID, p.Provider)
+		if err != nil && !errors.Is(err, catalog.ErrNoKeys) {
+			slog.Warn("cost backfill: catalog refresh failed; skipped until next start", "org_id", p.OrgID, "provider", p.Provider, "error", err)
+			metadata.MarkBackfillSkipped(ctx, pool, metadata.CostBackfillName, "catalog refresh failed for "+p.Provider)
+			return
+		}
+		slog.Info("cost backfill: catalog refreshed", "org_id", p.OrgID, "provider", p.Provider, "models", n)
+	}
+	if _, err := metadata.Backfill(bctx, pool, metadata.CostBackfillName, true, cat.Pricing, time.Now()); err != nil {
+		slog.Error("cost backfill: failed (nothing committed); retried at next start", "error", err)
+	}
+}
+
+// repriceStragglers re-prices rows still without a confirmed price: rows an
+// older revision logged during a rollout, or unknown rows whose model has since
+// gained a price. Records a cost_backfills row only when something changed.
+func repriceStragglers(ctx context.Context, pool *pgxpool.Pool, cat *catalog.Repository) {
+	if pending, err := metadata.BackfillPending(ctx, pool, metadata.CostBackfillName); err != nil || pending {
+		return // the versioned backfill has not run yet (it runs at start-up)
+	}
+	now := time.Now()
+	if _, err := metadata.Backfill(ctx, pool, "reprice-"+now.UTC().Format("20060102T1504"), false, cat.Pricing, now); err != nil {
+		slog.Warn("cost backfill: hourly re-price failed", "error", err)
 	}
 }
