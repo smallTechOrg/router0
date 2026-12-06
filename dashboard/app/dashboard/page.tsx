@@ -1,10 +1,13 @@
 'use client';
 import Link from 'next/link';
 import { useAuth, useLoader } from '@/lib/hooks';
-import { listKeys, listRequests, listTokens } from '@/lib/api';
+import { useMemo } from 'react';
+import { getAnalytics, listKeys, listTokens, type AnalyticsOverview } from '@/lib/api';
 import { useApiBase } from '@/lib/useApiBase';
 import KeyAlerts from '@/components/KeyAlerts';
 import { Card, CopyButton, ErrorBanner, Loading, PageHeader } from '@/components/ui';
+import { colorMap, msFmt, StackedBars, StatTile, usdFmt } from '@/components/charts';
+import { BreakdownTable, pct } from '@/components/analytics';
 
 const snippetFor = (base: string) => `curl ${base}/chat/completions \\
   -H "Authorization: Bearer r0-sk-..." \\
@@ -16,21 +19,15 @@ export default function OverviewPage() {
   const snippet = snippetFor(useApiBase());
   const tokens = useLoader((t) => listTokens(t), token);
   const keys = useLoader((t) => listKeys(t), token);
-  const reqs = useLoader((t) => listRequests(t, { limit: 200 }), token);
+  const stats = useLoader((t) => getAnalytics(t, { range: '7d', group_by: 'token' }), token);
 
   const liveTokens = tokens.data?.tokens.filter((t) => !t.revoked_at).length ?? 0;
   const activeKeys = (keys.data?.keys ?? []).filter((k) => k.status === 'active');
   const byProvider: Record<string, number> = {};
   activeKeys.forEach((k) => { byProvider[k.provider] = (byProvider[k.provider] || 0) + 1; });
 
-  const since = Date.now() - 24 * 3600 * 1000;
-  const recent = (reqs.data?.requests ?? []).filter((r) => new Date(r.created_at).getTime() >= since);
-  const errors = recent.filter((r) => r.status === 'error').length;
-  const errRate = recent.length ? ((errors / recent.length) * 100).toFixed(1) : '0.0';
-  const capped = (reqs.data?.requests.length ?? 0) >= 200;
-
-  const loading = tokens.loading || keys.loading || reqs.loading;
-  const error = meError || tokens.error || keys.error || reqs.error;
+  const loading = tokens.loading || keys.loading;
+  const error = meError || tokens.error || keys.error || stats.error;
 
   return (
     <div className="space-y-6">
@@ -54,8 +51,8 @@ export default function OverviewPage() {
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Stat label="Live tokens" value={String(liveTokens)} />
-          <Stat label="Requests (24 h)" value={`${recent.length}${capped ? '+' : ''}`} />
-          <Stat label="Error rate (24 h)" value={`${errRate}%`} />
+          <Stat label="Service tokens with traffic (7 d)" value={stats.data ? String(stats.data.breakdown.token.length) : '…'} />
+          <Stat label="Models used (7 d)" value={stats.data ? String(stats.data.breakdown.model.length) : '…'} />
           <Card className="p-4">
             <p className="mb-1 text-xs text-neutral-400">Active keys</p>
             {Object.keys(byProvider).length === 0 ? (
@@ -68,6 +65,8 @@ export default function OverviewPage() {
           </Card>
         </div>
       )}
+
+      {stats.data ? <UsageSummary data={stats.data} /> : stats.loading && <Card><Loading /></Card>}
 
       <Card title="Quick start" actions={<CopyButton text={snippet} />}>
         <pre className="overflow-x-auto px-5 py-4 text-xs text-neutral-300"><code>{snippet}</code></pre>
@@ -82,5 +81,45 @@ function Stat({ label, value }: { label: string; value: string }) {
       <p className="mb-1 text-xs text-neutral-400">{label}</p>
       <p className="text-2xl font-bold text-white">{value}</p>
     </Card>
+  );
+}
+
+/** Last 7 days at a glance; the Analytics page has the full breakdowns and filters. */
+function UsageSummary({ data }: { data: AnalyticsOverview }) {
+  const t = data.totals;
+  const m = data.month;
+  const buckets = data.series.map((p) => p.start);
+  const top = data.breakdown.token.slice(0, 6).map((r) => r.key ?? '');
+  const topKey = top.join('|');
+  const colors = useMemo(() => colorMap(topKey ? topKey.split('|') : []), [topKey]);
+  const rows = data.series_by_group.map((p) => ({ start: p.start, key: p.key ?? '', value: p.estimated_cost_usd }));
+  const tokenIdByName = new Map(data.options.tokens.map((x) => [x.name, x.id]));
+  const more = (
+    <Link href="/dashboard/analytics" className="text-xs font-medium text-indigo-400 hover:text-indigo-300">Open analytics →</Link>
+  );
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatTile label="Estimated spend (7 d)" value={usdFmt(t.estimated_cost_usd)}
+          hint={t.unpriced_requests > 0 ? `+${t.unpriced_requests.toLocaleString()} unpriced requests` : 'all requests priced'}
+          tone={t.unpriced_requests > 0 ? 'warn' : undefined} />
+        <StatTile label={`Month to date (${m.month})`} value={usdFmt(m.spend_usd)} hint={`projected ${usdFmt(m.projected_usd)} by month end`} />
+        <StatTile label="Requests (7 d)" value={t.requests.toLocaleString()}
+          hint={`${pct(t.error_rate)} errors · ${t.failover_requests.toLocaleString()} failovers`}
+          tone={t.error_rate > 0.05 ? 'warn' : undefined} />
+        <StatTile label="Latency p50 / p95 (7 d)" value={<span className="text-xl">{msFmt(t.latency_ms.p50)} / {msFmt(t.latency_ms.p95)}</span>} hint="successful requests" />
+      </div>
+      <div className="grid gap-6 xl:grid-cols-2">
+        <Card title="Daily spend by agent (7 d)" actions={more}>
+          <div className="p-5">
+            <StackedBars buckets={buckets} rows={rows} bucket={data.bucket} format={usdFmt} label="Daily spend by agent" colors={colors} />
+          </div>
+        </Card>
+        <Card title="Top agents by spend (7 d)" actions={more}>
+          <BreakdownTable rows={data.breakdown.token.slice(0, 6)} total={t.estimated_cost_usd} label="Agent"
+            link={(k) => (tokenIdByName.has(k) ? `/dashboard/analytics/agents/${tokenIdByName.get(k)}?range=7d` : null)} />
+        </Card>
+      </div>
+    </div>
   );
 }
