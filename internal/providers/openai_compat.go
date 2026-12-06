@@ -228,6 +228,9 @@ func doOpenAIComplete(ctx context.Context, baseURL, apiKey string, req *ChatRequ
 			toolCalls = ch.Message.ToolCalls
 		}
 	}
+	if claudeJSONObject(req) {
+		content = stripJSONFences(content) // e.g. Claude via Mesh API in json_object mode
+	}
 	return &ChatResponse{
 		ID:           r.ID,
 		Model:        r.Model,
