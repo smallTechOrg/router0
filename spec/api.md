@@ -107,7 +107,7 @@ Body:
 
 | Field | Required | Meaning |
 |-------|----------|---------|
-| `model` | yes | An **embedding** model (canonical name or provider-specific id, e.g. `text-embedding-3-small` or `openai/text-embedding-3-small`) or an embedding alias. `GET /v1/models` lists them with `router0.kind = "embedding"`. Vectors from different models are not comparable: prefer the provider-specific id, which always resolves to exactly that model. |
+| `model` | yes | An **embedding** model (canonical name or provider-specific id, e.g. `mistral-embed` or `mistralai/mistral-embed`) or an embedding alias. `GET /v1/models` lists them with `router0.kind = "embedding"`. Vectors from different models are not comparable: prefer the provider-specific id, which always resolves to exactly that model. |
 | `input` | yes | A non-empty string, an array of non-empty strings, an array of token ids, or an array of non-empty token-id arrays. At most 2048 items. Forwarded unchanged. |
 | `dimensions` | no | Positive integer, forwarded; only models that support truncation honour it (others answer 400, `upstream_rejected_request`). |
 | `encoding_format` | no | `float` (default) or `base64` (little-endian float32s, as OpenAI). router0 converts if a provider ignores it. |
@@ -118,7 +118,7 @@ Other fields are ignored. Validation failures are `400 invalid_request_error` wi
 **Success — 200**
 
 ```json
-{"object":"list","model":"text-embedding-3-small",
+{"object":"list","model":"mistral-embed",
  "data":[{"object":"embedding","index":0,"embedding":[0.0123,-0.0456,…]},
          {"object":"embedding","index":1,"embedding":[…]}],
  "usage":{"prompt_tokens":8,"total_tokens":8}}
@@ -140,8 +140,8 @@ Lists the caller org's catalog, one entry per canonical model that router0 can s
    "router0":{"kind":"chat","providers":[
      {"provider":"groq","provider_model_id":"llama-3.3-70b-versatile"},
      {"provider":"openrouter","provider_model_id":"meta-llama/llama-3.3-70b-instruct"}]}},
-  {"id":"text-embedding-3-small","object":"model","created":1763640000,"owned_by":"router0",
-   "router0":{"kind":"embedding","providers":[{"provider":"meshapi","provider_model_id":"openai/text-embedding-3-small"}]}}]}
+  {"id":"mistral-embed","object":"model","created":1763640000,"owned_by":"router0",
+   "router0":{"kind":"embedding","providers":[{"provider":"meshapi","provider_model_id":"mistralai/mistral-embed"}]}}]}
 ```
 
 Phase 2 adds org aliases as extra entries with `"router0":{"alias_of":"claude-sonnet-5-5"}`. Since SMA-129 an alias is listed when at least one of its steps is servable; `alias_of` is the first servable step's model, and `router0.alias` = `{"strategy","capabilities","steps":[{"provider"|null,"model","weight"}]}`. An alias's `router0.kind` is `embedding` for an embedding alias (its steps are matched against embedding models), else `chat`. With a token allowlist, an alias is listed when its name, or every one of its step models, is allowed.
@@ -318,7 +318,7 @@ The alias editor's pickers: every provider with an active key in the org, with i
 {"providers":[{"provider":"meshapi","models":[
    {"kind":"chat","model":"claude-haiku-5-5","provider_model_id":"anthropic/claude-haiku-5.5","available":true,
     "capabilities":{"vision":true,"tools":true,"json":null}},
-   {"kind":"embedding","model":"text-embedding-3-small","provider_model_id":"openai/text-embedding-3-small","available":true,
+   {"kind":"embedding","model":"mistral-embed","provider_model_id":"mistralai/mistral-embed","available":true,
     "capabilities":{"vision":null,"tools":null,"json":null}}]}],
  "strategies":["ordered","round_robin","weighted"],
  "capabilities":["chat","vision","tools","json","embedding"]}
