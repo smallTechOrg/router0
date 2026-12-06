@@ -82,9 +82,44 @@ func (m *MeshAPIProvider) ListModels(ctx context.Context, apiKey string) ([]Mode
 		if v, ok := r["supports_tools"].(bool); ok {
 			extra["supports_tools"] = v
 		}
-		models = append(models, ModelInfo{ID: id, DisplayName: name, ContextWindow: cw, SupportsStreaming: true, Extra: extra})
+		models = append(models, ModelInfo{ID: id, DisplayName: name, ContextWindow: cw, SupportsStreaming: true,
+			Caps: meshCaps(r), Extra: extra})
 	}
 	return models, nil
+}
+
+// meshCaps reads Mesh's per-model capability metadata: input_modalities
+// (vision), supports_tools, and the JSON-mode flags / supported_parameters list
+// when present. Anything the listing does not state stays unknown.
+func meshCaps(r map[string]any) ModelCaps {
+	c := capsFromLists(stringList(r["input_modalities"]), stringList(r["supported_parameters"]))
+	if v, ok := r["supports_vision"].(bool); ok {
+		c.Vision = Bool(v)
+	}
+	if v, ok := r["supports_tools"].(bool); ok {
+		c.Tools = Bool(v)
+	}
+	for _, k := range []string{"supports_json_mode", "supports_json", "supports_response_format", "supports_structured_outputs", "supports_structured_output"} {
+		if v, ok := r[k].(bool); ok {
+			c.JSON = Bool(v || (c.JSON != nil && *c.JSON))
+		}
+	}
+	return c
+}
+
+// stringList converts a JSON array of strings; nil when absent or not an array.
+func stringList(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, x := range arr {
+		if s, ok := x.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // parseMeshModels accepts Mesh's bare array or an OpenAI-style {"data":[...]}.

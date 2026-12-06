@@ -50,19 +50,58 @@ func (s *PGStore) Models(ctx context.Context, orgID, q string) ([]ModelInfo, err
 			out[i].Providers = append(out[i].Providers, r.Provider)
 		}
 	}
-	real := len(out)
-	for _, a := range aliases {
-		ti, ok := idx[a.CanonicalModel]
-		if !ok || ti >= real {
-			continue
+	// Aliases with at least one servable step. q filters by alias name, so the
+	// catalog rows (filtered by q) cannot tell which steps are servable: load
+	// every available chat row once for that.
+	if len(aliases) == 0 {
+		return out, nil
+	}
+	all, err := s.catalog.List(ctx, orgID, "", catalog.KindChat, true)
+	if err != nil {
+		return nil, err
+	}
+	provsOf := map[string][]string{}
+	for _, r := range all {
+		dup := false
+		for _, p := range provsOf[r.Canonical] {
+			dup = dup || p == r.Provider
 		}
-		if _, clash := idx[a.Alias]; clash {
+		if !dup {
+			provsOf[r.Canonical] = append(provsOf[r.Canonical], r.Provider)
+		}
+	}
+	for _, a := range aliases {
+		if _, clash := idx[a.Alias]; clash || a.EmbeddingOnly() {
 			continue
 		}
 		if q != "" && !strings.Contains(strings.ToLower(a.Alias), strings.ToLower(q)) {
 			continue
 		}
-		out = append(out, ModelInfo{ID: a.Alias, AliasOf: a.CanonicalModel, Providers: out[ti].Providers})
+		mi := ModelInfo{ID: a.Alias, Strategy: a.Strategy, Capabilities: a.Capabilities}
+		seen := map[string]bool{}
+		for _, st := range a.Steps {
+			prov := st.Provider
+			if prov == "" {
+				prov = "any"
+			}
+			mi.Steps = append(mi.Steps, AliasStepInfo{Provider: prov, Model: st.Model, Weight: st.Weight})
+			for _, p := range provsOf[st.Model] {
+				if st.Provider != "" && p != st.Provider {
+					continue
+				}
+				if mi.AliasOf == "" {
+					mi.AliasOf = st.Model
+				}
+				if !seen[p] {
+					seen[p] = true
+					mi.Providers = append(mi.Providers, p)
+				}
+			}
+		}
+		if mi.AliasOf == "" {
+			continue // no step is servable now
+		}
+		out = append(out, mi)
 	}
 	return out, nil
 }

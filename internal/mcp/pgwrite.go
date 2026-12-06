@@ -339,6 +339,8 @@ func (w *PGWriter) SetAlias(ctx context.Context, orgID string, by Actor, alias, 
 	switch {
 	case errors.Is(err, catalog.ErrAliasShadows):
 		return AliasInfo{}, "", userError("'" + alias + "' is already a model name in the catalog; an alias must not hide a real model.")
+	case errors.Is(err, catalog.ErrAliasMultiStep):
+		return AliasInfo{}, "", userError("'" + alias + "' routes through several steps; change it on the Aliases page of the router0 dashboard.")
 	case errors.Is(err, catalog.ErrAliasInvalid):
 		return AliasInfo{}, "", userError("An alias is 1-64 characters of a-z, 0-9, '.', '_', ':', '-'; the model is required and must not be the alias itself or another alias.")
 	case err != nil:

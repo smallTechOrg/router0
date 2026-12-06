@@ -98,6 +98,18 @@ type ModelInfo struct {
 	ID        string   `json:"id"`
 	Providers []string `json:"providers"`
 	AliasOf   string   `json:"alias_of,omitempty"`
+	// Alias-only: how router0 routes it (strategy, capabilities, steps in order).
+	Strategy     string          `json:"strategy,omitempty"`
+	Capabilities []string        `json:"capabilities,omitempty"`
+	Steps        []AliasStepInfo `json:"steps,omitempty"`
+}
+
+// AliasStepInfo is one alias step: Model on Provider ("any" = every provider in
+// the org's order), Weight for the weighted strategy.
+type AliasStepInfo struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Weight   int    `json:"weight"`
 }
 
 type KeyInfo struct {
@@ -181,6 +193,7 @@ const (
 	pageTokens    = "/dashboard/tokens"
 	pageProviders = "/dashboard/keys"
 	pageModels    = "/dashboard/catalog"
+	pageAliases   = "/dashboard/aliases"
 	pageRouting   = "/dashboard/routing"
 	pageRequests  = "/dashboard/requests"
 )
@@ -418,7 +431,7 @@ func buildTools(st Store, ln links) []tool {
 	return []tool{
 		{
 			Name: "list_models",
-			Description: "List the chat models router0 can currently serve for our org (canonical name, the providers behind it, and aliases). " +
+			Description: "List the chat models router0 can currently serve for our org (canonical name, the providers behind it, and aliases with their routing steps and strategy). " +
 				"Use for 'which models do we have / can we use X through router0'. Use router0 for LLM gateway, model access, usage, spend and credits questions; " +
 				"it knows nothing about documentation (use the docs agent) or other systems. Returns at most 200 models; narrow with `query`." + linkNote + " (Catalog page.)",
 			InputSchema: obj(map[string]any{

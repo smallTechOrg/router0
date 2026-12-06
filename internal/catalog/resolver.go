@@ -28,7 +28,8 @@ func (r *CatalogResolver) Resolve(ctx context.Context, orgID, requested string) 
 	return r.ResolveKind(ctx, orgID, requested, KindChat)
 }
 
-// ResolveKind is Resolve for an explicit kind (inference uses "chat").
+// ResolveKind is Resolve for an explicit kind (inference uses "chat"). An
+// alias resolves to its first step's model (canonical_model).
 func (r *CatalogResolver) ResolveKind(ctx context.Context, orgID, requested, kind string) ([]Entry, error) {
 	exact := strings.ToLower(strings.TrimSpace(requested))
 	canonical := ""
@@ -40,6 +41,17 @@ func (r *CatalogResolver) ResolveKind(ctx context.Context, orgID, requested, kin
 		canonical = Canonicalize("", requested)
 	}
 
+	return r.resolveCanonical(ctx, orgID, canonical, exact, kind)
+}
+
+// ResolveModel is Resolve without the alias step: requested is a model name
+// (canonical or provider-specific). The inference handler looks aliases up
+// itself (multi-step aliases) and resolves each step's model with this.
+func (r *CatalogResolver) ResolveModel(ctx context.Context, orgID, requested string) ([]Entry, error) {
+	return r.resolveCanonical(ctx, orgID, Canonicalize("", requested), strings.ToLower(strings.TrimSpace(requested)), KindChat)
+}
+
+func (r *CatalogResolver) resolveCanonical(ctx context.Context, orgID, canonical, exact, kind string) ([]Entry, error) {
 	entries, err := r.lookup(ctx, orgID, canonical, exact, kind)
 	if err != nil || len(entries) > 0 {
 		return entries, err
@@ -69,7 +81,7 @@ func (r *CatalogResolver) lookup(ctx context.Context, orgID, canonical, exact, k
 	}
 	var out []Entry
 	for _, row := range best {
-		out = append(out, Entry{Canonical: row.Canonical, Provider: row.Provider, ProviderModelID: row.ProviderModelID, Kind: row.Kind})
+		out = append(out, Entry{Canonical: row.Canonical, Provider: row.Provider, ProviderModelID: row.ProviderModelID, Kind: row.Kind, Caps: row.Caps})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Provider < out[j].Provider })
 	return out, nil

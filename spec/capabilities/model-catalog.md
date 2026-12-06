@@ -12,7 +12,7 @@ Builds, per org, a map from **canonical model name** to the providers (and provi
 |-------|--------|
 | Provider `/models` listings via `Provider.ListModels(ctx, apiKey)` | Each provider's API, called with the org's first usable key |
 | Requested model string | `POST /v1/chat/completions` body |
-| Aliases (P2) | `org_model_aliases` |
+| Aliases (P2; multi-step since SMA-129) | `org_model_aliases`, `org_model_alias_steps` |
 
 ## Outputs
 
@@ -80,6 +80,40 @@ Assumed: the exact Anthropic ids and every Mesh API id other than `mistral/mistr
 - Upsert all listed rows (`is_available=true`, `last_seen_at=NOW()`, pricing/context from the listing or `groqPricing`), then mark unlisted rows of that org+provider `is_available=false`. Write `org_catalog_refreshes`.
 - An attempt that ends `model_unavailable` sets just that row `is_available=false`.
 
+### Capability flags (SMA-129)
+
+Each catalog row carries three tri-state flags, `supports_vision`, `supports_tools`, `supports_json` (`NULL` = unknown), taken from the provider's listing on every refresh (a listing that stops stating a flag makes it unknown again). `providers.ModelInfo.Caps` carries them from the adapters:
+
+| Provider | vision | tools | json |
+|----------|--------|-------|------|
+| Mesh API | `input_modalities` contains `image` (or `supports_vision`) | `supports_tools` (or `tools`/`functions` in `supported_parameters`) | `response_format`/`structured_outputs` in `supported_parameters`, or a `supports_json_mode`-style flag |
+| OpenRouter | `architecture.input_modalities` contains `image` | `supported_parameters` has `tools` | `supported_parameters` has `response_format` or `structured_outputs` |
+| Anthropic | Models API `capabilities.image_input.supported` | yes (every listed Claude model; router0 translates tools) | unknown (the adapter does not forward `response_format`) |
+| Groq, Gemini, NVIDIA, Together, Baseten | unknown | unknown | unknown |
+
+A field the listing omits stays unknown. Alias validation and request-time step skipping use these flags (routing-engine.md › Alias plans); plain-model requests ignore them.
+
+### Aliases (P2; multi-step since SMA-129)
+
+An alias is an org-level name, free to choose and shareable across services. It holds:
+
+- `description` (≤ 500 characters);
+- `capabilities`: a set of `chat`, `vision`, `tools`, `json`, `embedding`. `chat` is implied unless the alias is embedding-only (declares `embedding` without `chat`). `embedding` is reserved: stored, but chat requests to an embedding-only alias are refused (`/v1/embeddings` is a separate task);
+- `strategy`: `ordered` (default), `round_robin` or `weighted`, validated against the routing strategy registry (no database constraint, so a new strategy needs no migration);
+- `steps`: 1–10 ordered `{provider (null = any provider, in org order), model (canonical id), weight (int ≥ 0, used by weighted)}`. A step (P, M) means "call M on P with P's keys".
+
+`canonical_model` is kept and always equals the first step's model, so `Resolver.Resolve` (one-level alias → first step) and older readers keep working.
+
+Validation (`Repository.CheckSteps`, on create and full replace):
+
+- the name: 1–64 of `a-z0-9._:-`, lowercased, must not equal a chat model's canonical name or provider id in the org catalog (unchanged rule, `422 alias_shadows_model`);
+- at least one and at most 10 steps; a provider must be a registered adapter (`unknown_provider`) with an active key in the org (`provider_not_configured`); the model (canonicalised; provider-specific ids accepted) must be a chat model that provider offers, or for an any-provider step that some org provider with a key offers (`model_not_offered`, any availability: a row marked unavailable after a failure is accepted with a warning); a step may not name another alias (`invalid_steps`); no exact duplicate (provider, model) (`duplicate_step`); weights ≥ 0 and, for `weighted`, at least one positive (`invalid_weight`);
+- capabilities: a step whose model says **no** for a declared capability on every considered provider is refused (`capability_not_supported`); unknown is accepted with a warning in the response, as is an any-provider step where some providers say no (those are skipped for requests that need the capability).
+
+Single-target writes keep their old rules: the legacy `POST /api/aliases {"alias","canonical_model"}` body and the MCP `set_model_alias` tool store one any-provider step, the target need not exist yet, and the capabilities are `chat` plus what the target is known to support. `set_model_alias` repoints only a single-step alias (keeping its description and capabilities); an alias with several steps is edited on the Aliases page.
+
+Migration `000027` turns every existing alias into `strategy=ordered` with one step `{null, canonical_model}`. Its capabilities are `chat` plus each of `vision`, `tools`, `json` that its model is not known to lack. No catalog row has flags at migration time, so that is all four. Assumed: declaring only `{chat}` would turn tool, image and JSON-mode calls that work through an alias today into 400s; an owner can narrow the set on the Aliases page.
+
 ### Model kinds (P2)
 
 Providers list non-chat models next to chat models. Observed live: Gemini's listing returned image, TTS, and music models, which polluted `/v1/models`. Every discovered model is stored with a `kind`; only `kind='chat'` rows are resolvable and listed in `/v1/models`. The other kinds are kept so the Catalog page can show them (kind filter) and so a request for one gives a clear `404 model_not_found` rather than an upstream error. Router0 serves no non-chat endpoint in any phase.
@@ -101,7 +135,7 @@ Assumed: name-pattern classification is good enough because no provider's listin
 
 ### Resolution — `Resolver.Resolve(ctx, orgID, requested)`
 
-1. (P2) `a = lower(trim(requested))`; if `org_model_aliases(org, a)` exists → `canonical = target` (one level, no chains).
+1. (P2) `a = lower(trim(requested))`; if `org_model_aliases(org, a)` exists → `canonical = target` (one level, no chains; the target is the alias's first step model). The inference handler routes aliases itself (routing-engine.md › Alias plans) and resolves each step's model with `ResolveModel`, which is this procedure without step 1.
 2. Otherwise `canonical = Canonicalize("", requested)`.
 3. Rows = `org_model_catalog WHERE org_id AND canonical_model = canonical AND is_available AND kind = 'chat'`, restricted to providers with ≥1 active key.
 4. Per provider, pick exactly one `provider_model_id`: (a) the one equal to `lower(trim(requested))` if present, else (b) the shortest, then (c) lexicographically smallest.
@@ -125,3 +159,6 @@ Lists distinct available **chat** canonical models (plus aliases in P2) with pro
 - [ ] (P2) A mock provider that starts listing `new-model-x` after the org's last refresh: the first request for `new-model-x` succeeds via on-demand discovery, and the row has `source='on_demand'`.
 - [ ] (P2) A second unknown-model request within 60 s does not call any provider `/models` again (mock call counter).
 - [ ] (P2) Alias `fast → llama-3.3-70b`: a request with `model: "fast"` is served, and the response `model` is `llama-3.3-70b`.
+- [ ] (SMA-129) Discovery stores the capability flags from a Mesh / Anthropic / OpenRouter listing, and a later listing without them resets them to unknown (`internal/catalog/alias_steps_db_test.go`, `internal/providers/caps_test.go`).
+- [ ] (SMA-129) Every validation rule above has a case with its error code (`TestCheckStepsValidation`, `TestPhase7_AliasAPI`).
+- [ ] (SMA-129) Migration 000027 on a database with single-target aliases gives each one any-provider ordered step and the capabilities above; down and up again work (`internal/db/migrate_alias_test.go`).

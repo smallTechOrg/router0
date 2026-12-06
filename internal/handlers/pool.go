@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -32,6 +33,7 @@ type trailEntry struct {
 	RetryAfter *int    `json:"retry_after_s,omitempty"`
 	ErrorCode  *string `json:"error_code,omitempty"`
 	LatencyMs  int     `json:"latency_ms"`
+	AliasStep  *int    `json:"alias_step,omitempty"`
 }
 
 type requestItem struct {
@@ -51,11 +53,14 @@ type requestItem struct {
 	OutputTokens     int          `json:"output_tokens"`
 	EstimatedCostUSD float64      `json:"estimated_cost_usd"`
 	AttemptCount     int          `json:"attempt_count"`
+	Alias            *string      `json:"alias"`      // requested alias (null = plain model)
+	AliasStep        *int         `json:"alias_step"` // alias step that served (null = none)
 	Trail            []trailEntry `json:"trail"`
 }
 
 type requestFilter struct {
 	Model    string
+	Alias    string
 	Provider string
 	Status   string
 	TokenID  string
@@ -74,7 +79,7 @@ SELECT rm.zer0_request_id, rm.created_at, st.name,
        COALESCE(rm.canonical_model, rm.model), rm.provider, rm.model, rm.provider_key_label,
        rm.status, rm.http_status::int, rm.error_code, rm.stream,
        rm.latency_ms, rm.input_tokens, rm.output_tokens, rm.estimated_cost_usd::float8,
-       rm.attempt_count::int
+       rm.attempt_count::int, rm.alias, rm.alias_step::int
 FROM request_metadata rm
 LEFT JOIN service_tokens st ON st.id = rm.service_token_id AND st.org_id = rm.org_id
 `
@@ -88,7 +93,7 @@ func scanRequests(rows pgx.Rows) ([]requestItem, error) {
 		var rid *string
 		if err := rows.Scan(&rid, &created, &it.TokenName, &it.CanonicalModel, &it.Provider,
 			&it.ProviderModelID, &it.KeyLabel, &it.Status, &it.HTTPStatus, &it.ErrorCode, &it.Stream,
-			&it.LatencyMs, &it.InputTokens, &it.OutputTokens, &it.EstimatedCostUSD, &it.AttemptCount); err != nil {
+			&it.LatencyMs, &it.InputTokens, &it.OutputTokens, &it.EstimatedCostUSD, &it.AttemptCount, &it.Alias, &it.AliasStep); err != nil {
 			return nil, err
 		}
 		if rid != nil {
@@ -120,7 +125,7 @@ func attachTrails(ctx context.Context, db pgQuerier, orgID string, items []reque
 	}
 	rows, err := db.Query(ctx, `
 		SELECT zer0_request_id, attempt_order::int, provider, provider_key_label, outcome,
-		       error_class, http_status::int, skip_reason, retry_after_s, provider_error_code, latency_ms
+		       error_class, http_status::int, skip_reason, retry_after_s, provider_error_code, latency_ms, alias_step::int
 		FROM request_attempts
 		WHERE org_id = $1 AND zer0_request_id = ANY($2)
 		ORDER BY zer0_request_id, attempt_order, created_at, id`, orgID, ids)
@@ -132,7 +137,7 @@ func attachTrails(ctx context.Context, db pgQuerier, orgID string, items []reque
 		var rid string
 		var e trailEntry
 		if err := rows.Scan(&rid, &e.Order, &e.Provider, &e.KeyLabel, &e.Outcome, &e.Class,
-			&e.HTTPStatus, &e.SkipReason, &e.RetryAfter, &e.ErrorCode, &e.LatencyMs); err != nil {
+			&e.HTTPStatus, &e.SkipReason, &e.RetryAfter, &e.ErrorCode, &e.LatencyMs, &e.AliasStep); err != nil {
 			return err
 		}
 		if it, ok := idx[rid]; ok {
@@ -156,6 +161,9 @@ func listRequests(ctx context.Context, db pgQuerier, orgID string, f requestFilt
 	}
 	if f.Model != "" {
 		add("COALESCE(rm.canonical_model, rm.model) = $N", f.Model)
+	}
+	if f.Alias != "" {
+		add("rm.alias = $N", strings.ToLower(strings.TrimSpace(f.Alias)))
 	}
 	if f.Provider != "" {
 		add("rm.provider = $N", f.Provider)
@@ -244,6 +252,7 @@ func (h *RequestLogHandler) ListRequests(w http.ResponseWriter, r *http.Request)
 	q := r.URL.Query()
 	f := requestFilter{
 		Model:    q.Get("model"),
+		Alias:    q.Get("alias"),
 		Provider: q.Get("provider"),
 		Status:   q.Get("status"),
 		TokenID:  q.Get("token_id"),

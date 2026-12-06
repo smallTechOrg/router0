@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -201,7 +202,44 @@ type ModelInfo struct {
 	SupportsStreaming bool
 	ParameterCountB   float64 // total parameters in billions (0 = unknown)
 	Architecture      string  // e.g. "dense", "MoE", "SSM"
-	Extra             map[string]any
+	// Caps are the chat capabilities the provider's listing declares for the
+	// model; a nil field means the listing does not say (unknown).
+	Caps  ModelCaps
+	Extra map[string]any
+}
+
+// ModelCaps holds tri-state capability flags: nil = unknown, else yes/no.
+type ModelCaps struct {
+	Vision *bool // accepts image input
+	Tools  *bool // supports tool / function calling
+	JSON   *bool // supports response_format json_object / json_schema
+}
+
+// Bool returns a pointer to b (for ModelCaps literals).
+func Bool(b bool) *bool { return &b }
+
+// capsFromLists derives capability flags from OpenAI-style listing metadata:
+// input modalities (vision) and supported request parameters (tools, json).
+// A nil list leaves the matching flags unknown.
+func capsFromLists(inputModalities, supportedParams []string) ModelCaps {
+	var c ModelCaps
+	if inputModalities != nil {
+		c.Vision = Bool(containsFold(inputModalities, "image"))
+	}
+	if supportedParams != nil {
+		c.Tools = Bool(containsFold(supportedParams, "tools") || containsFold(supportedParams, "functions"))
+		c.JSON = Bool(containsFold(supportedParams, "response_format") || containsFold(supportedParams, "structured_outputs"))
+	}
+	return c
+}
+
+func containsFold(list []string, v string) bool {
+	for _, s := range list {
+		if strings.EqualFold(strings.TrimSpace(s), v) {
+			return true
+		}
+	}
+	return false
 }
 
 // Provider is the interface every provider adapter must implement.

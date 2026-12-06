@@ -1,24 +1,17 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { useAuth, useLoader } from '@/lib/hooks';
+import Link from 'next/link';
 import {
-  ApiError, createAlias, deleteAlias, errorMessage, getCatalog, listAliases, providerLabelFor, refreshCatalog,
+  errorMessage, getCatalog, providerLabelFor, refreshCatalog,
   type CatalogKind, type CatalogRefresh,
 } from '@/lib/api';
 import ProviderChip from '@/components/ProviderChip';
 import {
-  btnDanger, btnGhost, btnPrimary, Card, EmptyState, ErrorBanner, fmtTime, inputCls, Loading, Notice, PageHeader, tdCls, thCls,
+  btnPrimary, Card, EmptyState, ErrorBanner, fmtTime, inputCls, Loading, Notice, PageHeader, tdCls, thCls,
 } from '@/components/ui';
 
 const KINDS: (CatalogKind | 'all')[] = ['all', 'chat', 'image', 'audio', 'embedding', 'other'];
-
-function aliasError(e: unknown): string {
-  if (e instanceof ApiError) {
-    if (e.status === 409) return `That alias already exists. Delete it first or choose another name. (${e.message})`;
-    if (e.status === 422) return `Alias rejected: ${e.message}. An alias cannot have the same name as a real model in your catalog.`;
-  }
-  return errorMessage(e);
-}
 
 export default function CatalogPage() {
   const { token, canWrite } = useAuth();
@@ -31,16 +24,11 @@ export default function CatalogPage() {
   }, [qInput]);
 
   const catalog = useLoader((t) => getCatalog(t, { q, kind: kind === 'all' ? '' : kind }), token, [q, kind]);
-  const aliases = useLoader((t) => listAliases(t), token);
 
   const [refreshes, setRefreshes] = useState<CatalogRefresh[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [aliasName, setAliasName] = useState('');
-  const [aliasTarget, setAliasTarget] = useState('');
-  const [aliasBusy, setAliasBusy] = useState(false);
-  const [aliasErr, setAliasErr] = useState('');
 
   const shownRefreshes = refreshes ?? catalog.data?.refreshes ?? [];
 
@@ -59,35 +47,6 @@ export default function CatalogPage() {
     }
   }
 
-  async function onAddAlias(e: React.FormEvent) {
-    e.preventDefault();
-    if (!token) return;
-    setAliasErr(''); setAliasBusy(true);
-    try {
-      await createAlias(token, { alias: aliasName.trim().toLowerCase(), canonical_model: aliasTarget.trim() });
-      setNotice(`Alias "${aliasName.trim().toLowerCase()}" added.`);
-      setAliasName(''); setAliasTarget('');
-      await aliases.reload(true);
-    } catch (err) {
-      setAliasErr(aliasError(err));
-    } finally {
-      setAliasBusy(false);
-    }
-  }
-
-  async function onDeleteAlias(alias: string) {
-    if (!token) return;
-    if (!window.confirm(`Delete alias "${alias}"?`)) return;
-    setError('');
-    try {
-      await deleteAlias(token, alias);
-      setNotice(`Alias "${alias}" deleted.`);
-      await aliases.reload(true);
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }
-
   const models = catalog.data?.models ?? [];
   const notServed = kind !== 'chat';
 
@@ -100,7 +59,7 @@ export default function CatalogPage() {
           <button className={btnPrimary} onClick={onRefresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh now'}</button>
         ) : undefined}
       />
-      <ErrorBanner message={catalog.error || aliases.error} onRetry={() => { catalog.reload(); aliases.reload(); }} />
+      <ErrorBanner message={catalog.error} onRetry={() => catalog.reload()} />
       <ErrorBanner message={error} />
       <Notice message={notice} />
 
@@ -182,37 +141,19 @@ export default function CatalogPage() {
         )}
       </Card>
 
-      <Card title="Aliases">
-        {canWrite && (
-          <form onSubmit={onAddAlias} className="grid gap-3 border-b border-neutral-800 p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
-            <div>
-              <label htmlFor="a-name" className="mb-1.5 block text-sm font-medium text-neutral-300">Alias</label>
-              <input id="a-name" className={inputCls} value={aliasName} onChange={(e) => setAliasName(e.target.value)} placeholder="fast" required />
-            </div>
-            <div>
-              <label htmlFor="a-target" className="mb-1.5 block text-sm font-medium text-neutral-300">Canonical model</label>
-              <input id="a-target" list="a-models" className={inputCls} value={aliasTarget} onChange={(e) => setAliasTarget(e.target.value)} placeholder="llama-3.3-70b" required />
-              <datalist id="a-models">
-                {models.filter((m) => m.kind === 'chat').map((m) => <option key={m.canonical} value={m.canonical} />)}
-              </datalist>
-            </div>
-            <button type="submit" className={btnPrimary} disabled={aliasBusy}>{aliasBusy ? 'Adding…' : 'Add alias'}</button>
-            {aliasErr && <p role="alert" className="text-sm text-red-300 sm:col-span-3">{aliasErr}</p>}
-          </form>
-        )}
-        {aliases.loading && !aliases.data ? (
-          <Loading />
-        ) : (aliases.data?.aliases ?? []).length === 0 ? (
-          <EmptyState title="No aliases" hint="An alias is a short name that resolves to a canonical model at request time." />
+      <Card title="Aliases" actions={<Link href="/dashboard/aliases" className="text-xs font-medium text-indigo-300 hover:text-white">Manage aliases →</Link>}>
+        {(catalog.data?.aliases ?? []).length === 0 ? (
+          <EmptyState title="No aliases" hint="An alias is a name services call as the model; it routes through one or more steps with failover." />
         ) : (
           <ul className="divide-y divide-neutral-800">
-            {aliases.data!.aliases.map((a) => (
+            {catalog.data!.aliases.map((a) => (
               <li key={a.alias} className="flex flex-wrap items-center gap-3 px-5 py-3 text-sm">
                 <span className="font-mono text-neutral-100">{a.alias}</span>
-                <span aria-label="resolves to" className="text-neutral-500">→</span>
-                <span className="min-w-0 flex-1 truncate font-mono text-neutral-300">{a.canonical_model}</span>
-                <span className="text-xs text-neutral-500">{fmtTime(a.created_at)}</span>
-                {canWrite && <button className={btnDanger} onClick={() => onDeleteAlias(a.alias)} aria-label={`Delete alias ${a.alias}`}>Delete</button>}
+                <span aria-label="routes to" className="text-neutral-500">→</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-neutral-300">
+                  {(a.steps ?? []).map((st) => `${st.provider ?? 'any'}: ${st.model}`).join(' → ') || a.canonical_model}
+                </span>
+                <span className="text-xs text-neutral-500">{(a.strategy ?? 'ordered').replace('_', ' ')}</span>
               </li>
             ))}
           </ul>

@@ -46,6 +46,23 @@ For each request: turn the requested model into an ordered list of candidates (p
 4. Keys whose keystate is `transient_cooldown` are moved to the end of the plan, keeping their relative order. They are not skipped, so a single-key org is not locked out by one blip.
 5. Empty plan after the header filter → `404 model_not_found` with message `"… not offered by providers in X-Router0-Providers (groq)"`.
 
+### Alias plans (multi-step aliases, SMA-129)
+
+A requested name that is an org alias (`org_model_aliases`, model-catalog.md › Aliases) is routed through its **steps** instead of one canonical model. A plain model name never reaches this path and behaves exactly as above.
+
+1. **Lookup.** `catalog.Repository.Alias(org, lower(trim(model)))` returns the alias with its steps (one indexed query). Error → `503 router_unavailable`.
+2. **Capability gate.** The request's needs are derived from the body: an `image_url` part → `vision`; `tools` or the legacy `functions` (non-empty) → `tools`; `response_format.type` `json_object` or `json_schema` → `json`. A need the alias does not declare → `400 invalid_request_error`, code `capability_not_supported`, `param: "model"`, message naming the missing and the declared capabilities. An embedding-only alias (declares `embedding` without `chat`) is refused the same way. No provider is called.
+3. **Allowlist.** A token with a model allowlist may use the alias when the alias name is on it, or (as before multi-step aliases) when every step's model is. Otherwise `403 model_not_allowed`.
+4. **Strategy.** `routing.LookupStrategy(alias.strategy)` orders the steps (`internal/routing/strategy.go`, interface `Strategy{Name(); Order(alias AliasKey, steps []Step, req StrategyRequest) []Step}`, registry `RegisterStrategy`/`LookupStrategy`/`StrategyNames`, so `healthiest` and others can be added without touching the handler or the database). An unknown stored name falls back to `ordered` with a `warn` log.
+   - `ordered`: as listed.
+   - `round_robin`: request *n* (per gateway instance, per (org, alias), `atomic.Uint64`) starts at step *n* mod *len*; the others follow in rotation order. Assumed: cross-instance exactness is not needed; router0 runs one instance, and with several each rotates on its own.
+   - `weighted`: the first step is drawn with probability weight / total over steps with a positive weight; the remaining steps follow by descending weight, ties in listed order; weight 0 = fallback only; all weights 0 = ordered. The random source is injectable (`NewWeighted(*rand.Rand)`; tests register a seeded one).
+5. **Expansion.** For each ordered step, `ResolveModel(step.model)` (the catalog resolver without its alias step, so on-demand discovery still applies) gives the model's entries. A step with a provider keeps only that provider's entry; a step without one keeps all, in org provider order, exactly like `BuildPlan`. Entries whose catalog row says **no** for a needed capability are dropped (unknown is kept). `routing.BuildAliasPlan` then expands each step to candidates (that provider's active keys in position order) and drops a (provider, provider model id, key) already planned by an earlier step. Each candidate carries its step index (`Candidate.Step`, the position in the alias definition, 0-based) and the step's canonical model.
+6. **Override.** `X-Router0-Providers` filters and reorders providers **within each step**; step order is kept.
+7. **Empty plan** → `404 model_not_found` with a message naming the alias: "No step of the alias 'x' has a model that supports vision." when every step with entries was dropped for a capability; the `X-Router0-Providers` variant when an override is set; otherwise "No step of the alias 'x' is served by a provider key in this organization."
+8. **Execution.** The existing executor runs the plan unchanged (cooldowns, deprioritised transient keys, failover classes, timeouts, client-cancel handling). The attempt limit for an alias plan is `routing.AliasMaxAttempts(ROUTER0_MAX_ATTEMPTS, steps)` = base + 4 per extra step, never above `routing.HardMaxAttempts` (24), so later steps are reached when earlier ones have several failing keys.
+9. **Result.** The response `model` and `X-Router0-Canonical-Model` are the serving step's canonical model (before a winner: the first ordered step's). `X-Router0-Alias` is set on every response for an alias; `X-Router0-Alias-Step` (0-based index in the definition) on success. The request log row gets `alias` and `alias_step`; each attempt row gets its candidate's `alias_step`; the error body's `router0.attempts` entries carry `alias_step` and `model`.
+
 ### Execution (`routing.Executor.Run`)
 
 - Strictly sequential, in plan order. No parallel hedging. Assumed: hedging is removed because it double-bills keys and contradicts fixed priority.
@@ -71,7 +88,7 @@ For each request: turn the requested model into an ordered list of candidates (p
 
 ### Response headers
 
-`X-Router0-Request-Id`, `X-Router0-Canonical-Model`, `X-Router0-Attempts` always. `X-Router0-Provider`, `X-Router0-Model`, `X-Router0-Key`, `X-Router0-Latency-Ms` on success. `Retry-After` on 429.
+`X-Router0-Request-Id`, `X-Router0-Canonical-Model`, `X-Router0-Attempts` always. `X-Router0-Provider`, `X-Router0-Model`, `X-Router0-Key`, `X-Router0-Latency-Ms` on success. `Retry-After` on 429. For an alias request: `X-Router0-Alias` always, `X-Router0-Alias-Step` on success.
 
 ### Legacy code
 
@@ -91,3 +108,8 @@ For each request: turn the requested model into an ordered list of candidates (p
 - [ ] A single-key org whose key just got a transient 502 still has the next request attempted on that key (moved to the end, not skipped).
 - [ ] Client disconnect during an attempt does not mark the key (no keystate entry).
 - [ ] With 10 keys all failing transiently, only 8 upstream calls are made.
+- [ ] (SMA-129) Alias `chain` = [groq → llama-3.3-70b, openrouter → llama-3.1-8b], ordered, Groq key returns 500 → served by OpenRouter; `X-Router0-Alias: chain`, `X-Router0-Alias-Step: 1`, response `model` `llama-3.1-8b`; the log row has `alias_step = 1` and the trail steps 0 then 1 (`TestPhase7_AliasOrderedFailover`).
+- [ ] (SMA-129) `round_robin` over 3 working steps: 12 requests → 4 per step, rotating (`TestPhase7_AliasRoundRobinSpread`).
+- [ ] (SMA-129) `weighted` 80/20/0 with a seeded source: 100 requests → 70–90 on the 80 step, none on the weight-0 step (`TestPhase7_AliasWeightedSplit`).
+- [ ] (SMA-129) An image (or tools, or JSON-mode) request to a chat-only alias → `400 capability_not_supported`, zero provider calls; a vision alias skips the provider whose model says no (`TestPhase7_AliasCapabilities`).
+- [ ] (SMA-129) Unit: each strategy, plan expansion with dedup, provider-null steps and the override (`internal/routing/alias_test.go`).

@@ -247,6 +247,20 @@ func (a *AnthropicProvider) ProbeModel(ctx context.Context, apiKey, model string
 	return &HealthResult{OK: true, LatencyMs: latency, RateLimit: resp.RateLimit}, nil
 }
 
+// anthropicCaps: every Claude model listed for the Messages API supports tool
+// use (router0 translates OpenAI tools to it); vision comes from the Models
+// API's capabilities.image_input when present. JSON stays unknown: the adapter
+// does not forward response_format to the Messages API.
+func anthropicCaps(image *struct {
+	Supported bool `json:"supported"`
+}) ModelCaps {
+	c := ModelCaps{Tools: Bool(true)}
+	if image != nil {
+		c.Vision = Bool(image.Supported)
+	}
+	return c
+}
+
 func (a *AnthropicProvider) ListModels(ctx context.Context, apiKey string) ([]ModelInfo, error) {
 	lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -275,6 +289,11 @@ func (a *AnthropicProvider) ListModels(ctx context.Context, apiKey string) ([]Mo
 				DisplayName    string `json:"display_name"`
 				MaxInputTokens int    `json:"max_input_tokens"`
 				MaxTokens      int    `json:"max_tokens"`
+				Capabilities   struct {
+					ImageInput *struct {
+						Supported bool `json:"supported"`
+					} `json:"image_input"`
+				} `json:"capabilities"`
 			} `json:"data"`
 			HasMore bool   `json:"has_more"`
 			LastID  string `json:"last_id"`
@@ -303,6 +322,7 @@ func (a *AnthropicProvider) ListModels(ctx context.Context, apiKey string) ([]Mo
 				ContextWindow:     m.MaxInputTokens,
 				MaxOutputTokens:   m.MaxTokens,
 				SupportsStreaming: true,
+				Caps:              anthropicCaps(m.Capabilities.ImageInput),
 			})
 		}
 		if !body.HasMore || body.LastID == "" || body.LastID == afterID {

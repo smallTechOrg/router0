@@ -42,6 +42,9 @@ The Go service and the dashboard share no in-process state. The dashboard calls 
    - rows := org_model_catalog WHERE org_id AND canonical_model AND is_available
    - (Phase 2) no rows → on-demand refresh of the org's providers, retry once
    - still none → 404 model_not_found
+   - (SMA-129) the name is an org alias → capability gate, strategy orders its
+     steps, each step's model is resolved as above and expanded on its provider
+     (or all providers); see routing-engine.md › Alias plans
 
 4. Candidate plan (internal/routing)
    - provider order := X-Router0-Providers (filters + orders) OR org_provider_priority
@@ -127,6 +130,7 @@ router0/
 │   ├── routing/
 │   │   ├── plan.go                    # new: candidate plan from catalog rows + priority + key order + header
 │   │   ├── executor.go                # new: ordered failover loop, generic over an attempt func
+│   │   ├── strategy.go                # (SMA-129) alias step strategies: ordered, round_robin, weighted + registry
 │   │   ├── outcome.go                 # new: final error precedence (429 > 402 > 404 > 400 > 503)
 │   │   └── pool.go scorer.go selector.go promoter.go tier.go meta_syncer.go
 │   │       ratelimit.go ratelimit_observer.go remediate.go   # legacy pool router: DELETED in Phase 1

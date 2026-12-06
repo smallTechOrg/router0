@@ -163,6 +163,7 @@ func Build(d Deps) *App {
 	inf.Recorder = recorder
 	inf.Pricing = catalogRepo
 	inf.TokenBudgets = tokenBudgets
+	inf.Aliases = catalogRepo
 	inferenceHandler := handlers.NewInferenceHandler(inf)
 
 	jwt := auth.JWTMiddleware(d.JWTSecret, orgRepo)
@@ -258,8 +259,11 @@ func Build(d Deps) *App {
 		r.With(orgWrite).Post("/api/catalog/refresh", apiCatalog.RefreshCatalog)
 
 		r.Get("/api/aliases", aliasesHandler.List)
+		r.Get("/api/aliases/{alias}", aliasesHandler.Get)
 		r.With(orgWrite).Post("/api/aliases", aliasesHandler.Create)
+		r.With(orgWrite).Put("/api/aliases/{alias}", aliasesHandler.Replace)
 		r.With(orgWrite).Delete("/api/aliases/{alias}", aliasesHandler.Delete)
+		r.Get("/api/catalog/providers", aliasesHandler.ProviderModels)
 
 		r.Get("/api/requests", requestLog.ListRequests)
 		r.Get("/api/requests/{id}", requestLog.GetRequest)

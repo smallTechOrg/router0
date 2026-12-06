@@ -66,15 +66,20 @@ Failover in streaming happens only before the first chunk is written. If the ups
 | `X-Router0-Attempts` | `2` (attempted + skipped candidates) |
 | `X-Router0-Latency-Ms` | `812` (non-streaming: total; streaming: time to first byte) |
 | `Retry-After` | `12` (429 only) |
+| `X-Router0-Alias` | `chain` (only when `model` named an org alias; success and error) |
+| `X-Router0-Alias-Step` | `1` (alias requests, success only: 0-based index of the step that served, in the alias's definition order) |
+
+For an alias request, `model` in the body and `X-Router0-Canonical-Model` are the serving step's canonical model, and on errors each `router0.attempts` entry also carries `alias_step` and `model`.
 
 **Errors** (shape in architecture.md › Conventions; precedence in capabilities/error-classification.md)
 
 | HTTP | `type` | `code` | When |
 |------|--------|--------|------|
 | 400 | `invalid_request_error` | `invalid_json`, `missing_model`, `unsupported_content`, `invalid_image`, `invalid_provider_override` | Request rejected before routing |
+| 400 | `invalid_request_error` | `capability_not_supported` (`param: "model"`) | The request needs a capability (vision: an `image_url` part; tools: `tools`/`functions`; json: `response_format` `json_object`/`json_schema`) that the requested alias does not declare, or the alias is embedding-only. No provider is called. Plain model names are never refused this way. |
 | 413 | `invalid_request_error` | `request_too_large` | Body over 20 MiB; rejected before routing |
 | 401 | `authentication_error` | `invalid_api_key` | Missing, unknown, or revoked service token |
-| 404 | `invalid_request_error` | `model_not_found` (`param: "model"`) | No org provider (after header filter) offers the model, or every attempted provider answered "model not found" |
+| 404 | `invalid_request_error` | `model_not_found` (`param: "model"`) | No org provider (after header filter) offers the model, or every attempted provider answered "model not found". For an alias: no step has a candidate left (message names the alias, e.g. "No step of the alias 'x' has a model that supports vision.") |
 | 402 | `insufficient_credits` | `insufficient_credits` | No candidate rate-limited, and at least one candidate out of credits / budget |
 | 429 | `rate_limit_error` | `rate_limited` | At least one candidate rate-limited (attempted or in cooldown). `Retry-After` = soonest cooldown end, seconds, ≥ 1 |
 | 400 | `invalid_request_error` | `upstream_rejected_request` | Every attempt was rejected as a bad request (provider 400/422); `message` carries the first provider's error message |
@@ -106,7 +111,7 @@ Lists the caller org's catalog, one entry per canonical **chat** model that is a
      {"provider":"openrouter","provider_model_id":"meta-llama/llama-3.3-70b-instruct"}]}}]}
 ```
 
-Phase 2 adds org aliases as extra entries with `"router0":{"alias_of":"claude-sonnet-5-5"}`.
+Phase 2 adds org aliases as extra entries with `"router0":{"alias_of":"claude-sonnet-5-5"}`. Since SMA-129 an alias is listed when at least one of its steps is servable; `alias_of` is the first servable step's model, and `router0.alias` = `{"strategy","capabilities","steps":[{"provider"|null,"model","weight"}]}`. Embedding-only aliases are not listed. With a token allowlist, an alias is listed when its name, or every one of its step models, is allowed.
 
 `/v1/embeddings` is not served in any phase (out of scope; roadmap.md). A request to it returns the router's standard `404`.
 
@@ -249,11 +254,40 @@ Query `?q=llama` filters canonical names by substring; (P2) `?kind=chat|image|au
 
 Body optional `{"provider":"groq"}`; default all providers with keys. Runs discovery synchronously (30 s cap) with the provider's first active key. 200 returns `refreshes`. If a refresh is already running (in-process mutex) that provider is reported with `"last_status":"in_progress"`.
 
-### Aliases — Phase 2
+### Aliases — Phase 2, multi-step since SMA-129
 
-- `GET /api/aliases` → `{"aliases":[{"alias":"fast","canonical_model":"llama-3.3-70b","created_at":"…"}]}`
-- `POST /api/aliases` (owner/admin) `{"alias":"fast","canonical_model":"llama-3.3-70b"}` → 201. Alias is lowercased; 409 if it exists; 422 if alias equals an existing canonical model name in the org catalog (aliases must not shadow real models). The target need not exist yet (resolved at request time).
-- `DELETE /api/aliases/{alias}` (owner/admin) → 204.
+Reads for any org member; writes owner/admin (`403 org_role_required` for members). Rules: model-catalog.md › Aliases.
+
+Alias object:
+
+```json
+{"alias":"chain","description":"support chat","capabilities":["chat","tools"],"strategy":"ordered",
+ "steps":[{"provider":"meshapi","model":"claude-haiku-5-5","weight":1},
+          {"provider":null,"model":"claude-haiku-4-5","weight":1}],
+ "canonical_model":"claude-haiku-5-5","created_at":"…","updated_at":"…"}
+```
+
+`provider: null` = any provider in the org's order. `canonical_model` is the first step's model (kept for older clients).
+
+- `GET /api/aliases` → `{"aliases":[alias…]}` ordered by name.
+- `GET /api/aliases/{alias}` → alias, or 404 `alias_not_found`.
+- `POST /api/aliases` (owner/admin) body `{"alias","description"?,"capabilities"?,"strategy"?,"steps":[{"provider"?,"model","weight"?}]}` → 201 alias plus `"warnings":[…]`. Defaults: capabilities `["chat"]`, strategy `ordered`, weight 1. The legacy body `{"alias","canonical_model"}` (no `steps`) still creates a single any-provider step; its target need not exist yet.
+- `PUT /api/aliases/{alias}` (owner/admin): full replace of description, capabilities, strategy and steps; same body (an `alias` field, if sent, must match the path: aliases cannot be renamed) → 200 alias plus `warnings`; 404 if absent.
+- `DELETE /api/aliases/{alias}` (owner/admin) → 204; 404 if absent.
+
+Errors: `400 invalid_body`; `409 alias_conflict`; `422` with code `invalid_alias`, `alias_shadows_model`, `invalid_description`, `invalid_capabilities`, `invalid_strategy`, `invalid_steps`, `unknown_provider`, `provider_not_configured`, `model_not_offered`, `duplicate_step`, `invalid_weight`, `capability_not_supported` (a step's model is "no" for a declared capability). `warnings` are plain sentences naming the step (`steps[1]: … support for vision is unknown; …`).
+
+### `GET /api/catalog/providers` — SMA-129
+
+The alias editor's pickers: every provider with an active key in the org, with its chat models (one per canonical model) and their capability flags (`true`, `false`, `null` = unknown), plus the strategies and capabilities an alias can use.
+
+```json
+{"providers":[{"provider":"meshapi","models":[
+   {"model":"claude-haiku-5-5","provider_model_id":"anthropic/claude-haiku-5.5","available":true,
+    "capabilities":{"vision":true,"tools":true,"json":null}}]}],
+ "strategies":["ordered","round_robin","weighted"],
+ "capabilities":["chat","vision","tools","json","embedding"]}
+```
 
 ---
 
@@ -261,7 +295,9 @@ Body optional `{"provider":"groq"}`; default all providers with keys. Runs disco
 
 ### `GET /api/requests`
 
-Query: `limit` (default 50, max 200), `before` (RFC3339 cursor on `created_at`), `status` (`success|error`), `model` (canonical), `token_id`.
+Query: `limit` (default 50, max 200), `before` (RFC3339 cursor on `created_at`), `status` (`success|error`), `model` (canonical), `alias` (SMA-129), `token_id`.
+
+Each request has `alias` (the requested alias, `null` for a plain model) and `alias_step` (the step that served it, `null` if none); each trail entry of an alias request has `alias_step`.
 
 ```json
 {"requests":[{"request_id":"r0-3f9c…","created_at":"…","token_name":"billing-worker",
@@ -310,7 +346,7 @@ Every read tool has `annotations.readOnlyHint: true` and an `inputSchema`; resul
 
 | Tool | Arguments | Result | `url` page |
 |---|---|---|---|
-| `list_models` | `query?`, `limit?` (1–200, default 50) | `models` [`id`, `providers`, `alias_of?`], `total`, `truncated` | `/dashboard/catalog` |
+| `list_models` | `query?`, `limit?` (1–200, default 50) | `models` [`id`, `providers`, `alias_of?`, and for aliases `strategy`, `capabilities`, `steps` [`provider` (`any` = org order), `model`, `weight`]], `total`, `truncated` | `/dashboard/catalog` |
 | `list_providers` | none | `providers` [`provider`, `keys`, `active_keys`, `month_spend_usd`], `month` | `/dashboard/keys` |
 | `get_credits` | none | `keys` [`provider`, `label`, `status`, `month_spend_usd`, `monthly_budget_usd`, `balance_status`, `remaining_usd`, `limit_usd`, `balance_polled_at`, `runout_estimate`] (max 200, `truncated`; only OpenRouter has live balances), `runout_method` | `/dashboard/keys` |
 | `get_usage` | time window (default `30d`), filters, `group_by?` (`model` default, `token` = service-token name, `provider`), `limit?` (1–100, default 20) | `groups` [`key`, `requests`, `errors`, `input_tokens`, `output_tokens`, `estimated_cost_usd`] by cost desc, `total`, `truncated`, `filters`, `from`, `to`; with `group_by=token` or a `token` filter also `tokens_url` (`/dashboard/tokens`) | `/dashboard/costs` |
@@ -343,13 +379,13 @@ Org-admin changes, made through the same repositories as the dashboard API (`/ap
 | `set_monthly_budget` | `target` (`token` \| `provider_key`), `name` (token name/id or key label), `provider?` (to pick between keys with the same label), `monthly_budget_usd` (0–99999999.9999, rounded to 4 decimals) or `remove_budget: true`, `asker_slack_id` | `before`, `after` (token, or key {`provider`, `label`, `status`, `monthly_budget_usd`}) | `/dashboard/tokens` or `/dashboard/keys` |
 | `set_provider_priority` | `providers?` (providers to move to the front, in order; the rest keep their order), `key_order?` {provider: [key labels to move to the front]}, at least one, `asker_slack_id` | `before`, `after` [{`provider`, `keys` (labels in order)}] | `/dashboard/routing` |
 | `set_provider_key_status` | `key` (label), `provider?`, `action` (`enable` \| `disable`), `asker_slack_id` | `before`, `after` (key) | `/dashboard/keys` |
-| `set_model_alias` | `alias`, `model`, `asker_slack_id` | `alias` {`alias`, `model`}, `previous_model?` | `/dashboard/catalog` |
+| `set_model_alias` | `alias`, `model`, `asker_slack_id` | `alias` {`alias`, `model`}, `previous_model?` | `/dashboard/aliases` |
 
 - `create_service_token` creates the token only when the reply is private to the asker: `conversation.is_dm` is true and `audience.members` is exactly the asker (`slack_user_id` = `asker_slack_id`, and = the identity's `slack_user_id` claim when present). Otherwise (channel, group DM, missing or unclear audience) nothing is created and the result is `isError` with "… Ask in a DM with Zer0; nothing was created."
 - `revoke_service_token` evicts the verifier's cache, so the token fails with 401 at once. Revoking a revoked token (by id) is a no-op reported as `already_revoked: true`.
 - `set_monthly_budget` evicts the token's budget cache or the key's state cache, so the new budget applies to the next request. `0` blocks all spend.
 - `set_provider_key_status`: `enable` sets a key in status `error` back to `active` and clears its cooldowns and credits-exhausted mark (as "Reset state" on the dashboard); a key over budget stays blocked. `disable` is the dashboard's Delete: the key leaves routing for good and cannot be enabled again (add it again on the dashboard).
-- `set_model_alias` adds an alias or repoints an existing one (the dashboard's POST `/api/aliases` still refuses an existing alias). Same rules: alias 1–64 of `a-z0-9._:-`, not a catalog model name, target canonicalised and not itself an alias.
+- `set_model_alias` adds an alias or repoints an existing one (the dashboard's POST `/api/aliases` still refuses an existing alias). Same rules: alias 1–64 of `a-z0-9._:-`, not a catalog model name, target canonicalised and not itself an alias. It writes a single any-provider step (capabilities: chat plus what the target is known to support; a repointed alias keeps its description and capabilities). An alias with several steps is refused with "… routes through several steps; change it on the Aliases page …".
 
 ## Operational
 

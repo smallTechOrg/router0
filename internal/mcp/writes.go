@@ -408,7 +408,8 @@ func buildWriteTools(wr Writer, ln links) []tool {
 			Name: "set_model_alias", Write: true,
 			Description: "Add a model alias, or point an existing alias at another model. Apps can then call the alias (e.g. 'fast') as the model name and router0 " +
 				"sends the request to the target model. The target is a model name as in list_models (provider-specific ids are accepted) and must not be another alias; " +
-				"the alias must not equal a real model name. Use for 'make fast point to llama-3.3-70b', 'add an alias smart for claude-sonnet'." + writeNote + " (Catalog page.)",
+				"the alias must not equal a real model name. Use for 'make fast point to llama-3.3-70b', 'add an alias smart for claude-sonnet'. " +
+				"Sets a single any-provider step; an alias with several steps is edited on the dashboard's Aliases page instead." + writeNote + " (Aliases page.)",
 			InputSchema: objReq(writeProps(map[string]any{
 				"alias": map[string]any{"type": "string", "description": "Alias name: 1-64 of a-z, 0-9, '.', '_', ':', '-', e.g. 'fast'."},
 				"model": map[string]any{"type": "string", "description": "Target model, e.g. 'llama-3.3-70b'."},
@@ -445,7 +446,7 @@ func buildWriteTools(wr Writer, ln links) []tool {
 				if prev != "" {
 					out["previous_model"] = prev
 				}
-				return ln.add(out, "url", pageModels), nil
+				return ln.add(out, "url", pageAliases), nil
 			},
 		},
 	}

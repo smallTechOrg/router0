@@ -147,6 +147,7 @@ func (d *Discovery) refresh(ctx context.Context, orgID, provider, source string)
 				ContextWindow:     mi.ContextWindow,
 				InputCostPerMTok:  mi.InputCostPerMTok,
 				OutputCostPerMTok: mi.OutputCostPerMTok,
+				Caps:              Caps{Vision: mi.Caps.Vision, Tools: mi.Caps.Tools, JSON: mi.Caps.JSON},
 			})
 		}
 		return d.repo.ApplyListing(ctx, orgID, provider, source, models)

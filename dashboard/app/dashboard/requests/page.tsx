@@ -15,6 +15,7 @@ export default function RequestsPage() {
 
   const [status, setStatus] = useState<'' | 'success' | 'error'>('');
   const [model, setModel] = useState('');
+  const [alias, setAlias] = useState('');
   const [tokenId, setTokenId] = useState('');
   const [auto, setAuto] = useState(false);
 
@@ -34,12 +35,12 @@ export default function RequestsPage() {
     if (!token) return;
     if (!silent) setLoading(true);
     try {
-      const r = await listRequests(token, { limit: PAGE, status, model: model.trim(), token_id: tokenId });
+      const r = await listRequests(token, { limit: PAGE, status, model: model.trim(), alias: alias.trim(), token_id: tokenId });
       setRows(r.requests);
       setNext(r.next_before ?? null);
       setError('');
     } catch (e) { handle(e); } finally { setLoading(false); }
-  }, [token, status, model, tokenId, handle]);
+  }, [token, status, model, alias, tokenId, handle]);
 
   // Debounce so typing in the model filter does not fire a request per keystroke.
   useEffect(() => {
@@ -57,7 +58,7 @@ export default function RequestsPage() {
     if (!token || !next) return;
     setMore(true);
     try {
-      const r = await listRequests(token, { limit: PAGE, before: next, status, model: model.trim(), token_id: tokenId });
+      const r = await listRequests(token, { limit: PAGE, before: next, status, model: model.trim(), alias: alias.trim(), token_id: tokenId });
       setRows((prev) => [...prev, ...r.requests]);
       setNext(r.next_before ?? null);
     } catch (e) { handle(e); } finally { setMore(false); }
@@ -85,6 +86,10 @@ export default function RequestsPage() {
             <input id="f-model" className={inputCls} value={model} onChange={(e) => setModel(e.target.value)} placeholder="llama-3.3-70b" />
           </div>
           <div>
+            <label htmlFor="f-alias" className="mb-1 block text-xs text-neutral-400">Alias</label>
+            <input id="f-alias" className={inputCls} value={alias} onChange={(e) => setAlias(e.target.value)} placeholder="smart-chat" />
+          </div>
+          <div>
             <label htmlFor="f-token" className="mb-1 block text-xs text-neutral-400">Token</label>
             <select id="f-token" className={inputCls} value={tokenId} onChange={(e) => setTokenId(e.target.value)}>
               <option value="">All</option>
@@ -102,7 +107,7 @@ export default function RequestsPage() {
             <caption className="sr-only">Request log</caption>
             <thead>
               <tr className="border-b border-neutral-800">
-                {['Time', 'Token', 'Model', 'Provider', 'Key', 'Status', 'Latency', 'Tokens in/out', 'Attempts'].map((h) => (
+                {['Time', 'Token', 'Model', 'Alias', 'Provider', 'Key', 'Status', 'Latency', 'Tokens in/out', 'Attempts'].map((h) => (
                   <th key={h} scope="col" className={thCls}>{h}</th>
                 ))}
               </tr>
@@ -124,6 +129,13 @@ export default function RequestsPage() {
                       </td>
                       <td className={tdCls}>{r.token_name || '—'}</td>
                       <td className={`${tdCls} font-mono text-xs`}>{r.canonical_model || '—'}</td>
+                      <td className={`${tdCls} whitespace-nowrap font-mono text-xs`}>
+                        {r.alias ? (
+                          <span title={r.alias_step != null ? `Served by step ${r.alias_step}` : 'No step served it'}>
+                            {r.alias}{r.alias_step != null && <span className="text-neutral-500"> · step {r.alias_step}</span>}
+                          </span>
+                        ) : '—'}
+                      </td>
                       <td className={tdCls}>{r.provider || '—'}</td>
                       <td className={tdCls}>{r.key_label || '—'}</td>
                       <td className={tdCls}>
@@ -138,7 +150,7 @@ export default function RequestsPage() {
                     </tr>
                     {isOpen && (
                       <tr className="border-b border-neutral-800/50 bg-neutral-950/60">
-                        <td colSpan={9} className="px-4 py-3">
+                        <td colSpan={10} className="px-4 py-3">
                           <p className="mb-2 font-mono text-xs text-neutral-500">{r.request_id}{r.stream ? ' · stream' : ''}</p>
                           <FailoverTrail trail={r.trail} />
                         </td>

@@ -292,6 +292,17 @@ Optional smoke: `TestSmokeOpenRouterBalance` (needs `TEST_OPENROUTER_KEY`): the 
 - **Privacy and limits:** request bodies are never logged or stored (unchanged); token usage comes from the provider, so images need no local estimate. The mock provider accepts bodies up to 32 MiB, validates Anthropic `image` blocks, and on its OpenAI-format flavours rejects malformed `image_url` parts and unknown part types, like the real APIs.
 - **Tests:** `internal/providers/images_test.go` (Mesh API: parts intact on Complete, Stream and the stream_options retry; wire marshalling, Anthropic and Gemini translation, ordering, media-type errors), `internal/handlers/inference_images_test.go` (`parseContent`; the hero flow, images + auto tool loop, non-stream and stream, through the real Mesh API adapter (primary) and the real Anthropic adapter to the mocks; pass-through to the Groq mock; unsupported image type is a 400 with no upstream call; a 10 MB image is accepted and an over-limit body is a 413).
 
+## Phase 7: Multi-step alias routing (SMA-129)
+
+**Goal:** an alias routes through an ordered list of (provider, model) steps with a pluggable strategy, declared capabilities and per-model capability flags, so a service calls one stable name and gets failover across models and providers.
+
+- **Data:** migration `000027_alias_routing` (data.md): catalog capability flags, alias description/capabilities/strategy, `org_model_alias_steps`, request-log `alias`/`alias_step`. Existing aliases become one any-provider ordered step.
+- **Routing:** `internal/routing/strategy.go` (registry; `ordered`, `round_robin`, `weighted`), `BuildAliasPlan`, `WithoutLacking`, `AliasMaxAttempts` (plan.go); the handler's alias path in `internal/handlers/inference_alias.go` (routing-engine.md › Alias plans).
+- **Catalog:** `internal/catalog/aliases.go` (definition, validation, storage), capability flags in discovery and the repository; adapters fill `ModelInfo.Caps` (Mesh API, OpenRouter, Anthropic).
+- **API / MCP:** alias CRUD with full replace, `GET /api/catalog/providers`, request-log alias fields and filter, `/v1/models` and `list_models` show steps (api.md).
+- **Dashboard:** Aliases page; Catalog's alias card becomes a summary; Requests shows the alias and step (dashboard.md).
+- **Tests:** `internal/routing/alias_test.go`, `internal/catalog/alias_steps_db_test.go`, `internal/db/migrate_alias_test.go`, `internal/providers/caps_test.go`, `internal/handlers/inference_alias_test.go`, `internal/mcp/pgstore_test.go`, `internal/integration/phase7_test.go` (ordered failover with headers, round-robin spread, seeded weighted split, capability rejection and skipping, API validation and roles, token allowlists).
+
 ---
 
 ## Self-Review

@@ -13,7 +13,13 @@ import (
 )
 
 // Candidate is one (provider, provider model, key) the executor may try.
-type Candidate struct{ Provider, ProviderModelID, KeyID, KeyLabel string }
+// Alias plans also carry the alias step the candidate came from (Step, the
+// step's index in the alias definition) and that step's canonical model.
+type Candidate struct {
+	Provider, ProviderModelID, KeyID, KeyLabel string
+	Step                                       int    // alias step index (0 for plain-model plans)
+	Canonical                                  string // canonical model ("" for plain-model plans)
+}
 
 // ParseProviderOverride parses the X-Router0-Providers header value: comma list,
 // trimmed, lowercased, aliases mapped (gemini -> google), de-duplicated keeping
@@ -104,4 +110,92 @@ func normalize(in []string) []string {
 		out = append(out, p)
 	}
 	return out
+}
+
+// StepEntries is one alias step (in strategy order) with the catalog entries
+// its model resolved to (already filtered for the request's capabilities).
+type StepEntries struct {
+	Step    Step
+	Entries []catalog.Entry
+}
+
+// BuildAliasPlan expands ordered alias steps into one candidate list:
+//
+//   - a step with a provider: that provider's entry for the step's model, with
+//     its active keys in position order;
+//   - a step without a provider: the model's entries in org provider order,
+//     exactly like BuildPlan.
+//
+// The X-Router0-Providers override filters and reorders providers within each
+// step (step order is kept). A (provider, provider model id, key) already in
+// the plan from an earlier step is dropped.
+func BuildAliasPlan(steps []StepEntries, providerOrder, override []string, keysByProvider map[string][]*keys.ProviderKey) []Candidate {
+	seen := map[[3]string]bool{}
+	var plan []Candidate
+	for _, se := range steps {
+		entries := se.Entries
+		if se.Step.Provider != "" {
+			want := providers.CanonicalName(se.Step.Provider)
+			entries = nil
+			for _, e := range se.Entries {
+				if providers.CanonicalName(e.Provider) == want {
+					entries = append(entries, e)
+				}
+			}
+		}
+		for _, c := range BuildPlan(entries, providerOrder, override, keysByProvider) {
+			k := [3]string{c.Provider, c.ProviderModelID, c.KeyID}
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			c.Step, c.Canonical = se.Step.Index, se.Step.Model
+			plan = append(plan, c)
+		}
+	}
+	return plan
+}
+
+// WithoutLacking drops entries whose catalog row says "no" for any needed
+// capability; "unknown" is kept.
+func WithoutLacking(entries []catalog.Entry, needs []string) []catalog.Entry {
+	if len(needs) == 0 {
+		return entries
+	}
+	out := make([]catalog.Entry, 0, len(entries))
+	for _, e := range entries {
+		ok := true
+		for _, c := range needs {
+			if v := e.Caps.Get(c); v != nil && !*v {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// HardMaxAttempts is the upper bound on attempted candidates per request,
+// whatever the alias length or ROUTER0_MAX_ATTEMPTS.
+const HardMaxAttempts = 24
+
+// AliasMaxAttempts is the attempt limit for an alias plan with the given
+// number of steps: the base limit (ROUTER0_MAX_ATTEMPTS, 8) plus 4 per extra
+// step, so later steps are still reached when earlier ones have several
+// failing keys, capped at HardMaxAttempts.
+func AliasMaxAttempts(base, steps int) int {
+	n := base
+	if steps > 1 {
+		n += 4 * (steps - 1)
+	}
+	if n > HardMaxAttempts {
+		n = HardMaxAttempts
+	}
+	if n < base && base <= HardMaxAttempts {
+		n = base
+	}
+	return n
 }

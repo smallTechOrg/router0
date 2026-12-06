@@ -40,6 +40,7 @@ type Attempt struct {
 	HTTPStatus        int
 	RetryAfterS       int
 	LatencyMs         int64
+	AliasStep         *int // alias step the candidate came from (nil = plain model request)
 }
 
 // Request is one inference request.
@@ -61,6 +62,8 @@ type Request struct {
 	ErrorCode      string
 	Stream         bool
 	Attempts       []Attempt
+	Alias          string // requested alias ("" = plain model)
+	AliasStep      *int   // alias step that served (nil = none)
 }
 
 // Options tune the recorder.
@@ -195,15 +198,15 @@ func (r *Recorder) worker() {
 const insertRequest = `INSERT INTO request_metadata
  (org_id, service_token_id, zer0_request_id, canonical_model, provider, model, provider_key_id, provider_key_label,
   input_tokens, output_tokens, latency_ms, estimated_cost_usd, cost_usd, status, http_status, error_code, stream,
-  attempt_count, retry_count)
+  attempt_count, retry_count, alias, alias_step)
  VALUES (NULLIF($1,'')::uuid, NULLIF($2,'')::uuid, $3, NULLIF($4,''), $5, $6, NULLIF($7,'')::uuid, NULLIF($8,''),
-  $9, $10, $11, $12, $12, $13, NULLIF($14,0), NULLIF($15,''), $16, $17, $18)`
+  $9, $10, $11, $12, $12, $13, NULLIF($14,0), NULLIF($15,''), $16, $17, $18, NULLIF($19,''), $20)`
 
 const insertAttempt = `INSERT INTO request_attempts
  (zer0_request_id, org_id, provider, model, provider_key_id, provider_key_label, attempt_order, status, outcome,
-  error_class, skip_reason, error_message, provider_error_code, http_status, retry_after_s, latency_ms)
+  error_class, skip_reason, error_message, provider_error_code, http_status, retry_after_s, latency_ms, alias_step)
  VALUES ($1, NULLIF($2,'')::uuid, $3, $4, NULLIF($5,'')::uuid, NULLIF($6,''), $7, $8, $8,
-  NULLIF($9,''), NULLIF($10,''), NULLIF($11,''), NULLIF($11,''), NULLIF($12,0), NULLIF($13,0), $14)`
+  NULLIF($9,''), NULLIF($10,''), NULLIF($11,''), NULLIF($11,''), NULLIF($12,0), NULLIF($13,0), $14, $15)`
 
 func (r *Recorder) write(ctx context.Context, q Request) error {
 	attempts := len(q.Attempts)
@@ -221,10 +224,10 @@ func (r *Recorder) write(ctx context.Context, q Request) error {
 	b := &pgx.Batch{}
 	b.Queue(insertRequest, q.OrgID, q.TokenID, q.RequestID, q.CanonicalModel, provider, model, q.KeyID, q.KeyLabel,
 		q.InputTokens, q.OutputTokens, q.LatencyMs, q.CostUSD, q.Status, q.HTTPStatus, trunc(q.ErrorCode, maxCodeLen), q.Stream,
-		attempts, retry)
+		attempts, retry, q.Alias, q.AliasStep)
 	for _, a := range q.Attempts {
 		b.Queue(insertAttempt, q.RequestID, q.OrgID, a.Provider, a.Model, a.KeyID, a.KeyLabel, a.Order, a.Outcome,
-			a.ErrorClass, a.SkipReason, trunc(a.ProviderErrorCode, maxCodeLen), a.HTTPStatus, a.RetryAfterS, a.LatencyMs)
+			a.ErrorClass, a.SkipReason, trunc(a.ProviderErrorCode, maxCodeLen), a.HTTPStatus, a.RetryAfterS, a.LatencyMs, a.AliasStep)
 	}
 	// Month-to-date spend for budgets, in the same batch (one implicit
 	// transaction) as the request row, so the hourly reconcile from
