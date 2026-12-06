@@ -147,6 +147,7 @@ func Build(d Deps) *App {
 		return auth.UserIDFromCtx(r.Context())
 	})
 	requestLog := handlers.NewRequestLogHandler(pool)
+	analyticsHandler := handlers.NewAnalyticsHandler(pool)
 
 	// Each spend write evicts the key's cached state so a reached budget blocks
 	// the very next request.
@@ -268,6 +269,8 @@ func Build(d Deps) *App {
 		r.Get("/api/requests", requestLog.ListRequests)
 		r.Get("/api/requests/{id}", requestLog.GetRequest)
 		r.Get("/api/costs", requestLog.GetCosts)
+		r.Get("/api/analytics", analyticsHandler.Overview)
+		r.Get("/api/analytics/agents/{token_id}", analyticsHandler.Agent)
 	})
 
 	// Platform admin (JWT + role=admin)

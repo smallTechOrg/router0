@@ -1,6 +1,6 @@
 # Data: router0
 
-Existing migrations `000001`–`000013` are applied and are not edited. All changes are forward migrations numbered from `000014` (Phase 1: 000014–000019, Phase 2: 000020, Phase 3: 000021–000022). Each has an `.up.sql` and a `.down.sql`; down migrations drop what the up added (backfilled data in existing tables is left in place).
+Existing migrations `000001`–`000013` are applied and are not edited. All changes are forward migrations numbered from `000014` (Phase 1: 000014–000019, Phase 2: 000020, Phase 3: 000021–000022; later: 000023–000028). Each has an `.up.sql` and a `.down.sql`; down migrations drop what the up added (backfilled data in existing tables is left in place).
 
 ## Entity Relationships (after Phase 1)
 
@@ -182,7 +182,7 @@ Column meanings in router0:
 - `request_metadata.provider` / `model` = winning provider and its `provider_model_id` (`'none'` when all failed); `canonical_model` = resolved canonical name (or the raw requested name when not found).
 - `request_metadata.status` = `success` | `error`.
 - `request_attempts.model` = `provider_model_id`; `error_class` = `providers.ErrorClass`; `error_message` = provider error code/type only (never body text).
-- Retention: indefinite. Assumed; a TTL archival job is out of scope.
+- Retention: indefinite; nothing prunes the request log (see Request log schema › Retention).
 
 ### 000019_provider_key_state
 
@@ -276,6 +276,60 @@ Backfill: every existing alias gets one step `(position 0, provider NULL, model 
 
 The down migration drops the steps table, the new alias, catalog and request-log columns; each alias keeps its `canonical_model` (= its first step), so it is a single-target alias again.
 
+## Analytics and pricing (SMA-159)
+
+### 000028_analytics_pricing
+
+```sql
+ALTER TABLE request_metadata
+  ADD COLUMN cost_source TEXT CHECK (cost_source IN ('provider','catalog','table','unknown')),  -- NULL = nothing to price
+  ADD COLUMN ttft_ms INT;                                       -- streamed requests: ms to the first upstream chunk
+CREATE INDEX request_metadata_org_token_created ON request_metadata (org_id, service_token_id, created_at DESC);
+CREATE INDEX request_attempts_org_created ON request_attempts (org_id, created_at DESC);
+-- Catalog prices must come from a provider listing: clear router0's own static prices that adapters wrote for
+-- google/groq/nvidia (now in the built-in table) and any anthropic/meshapi values.
+UPDATE org_model_catalog SET input_cost_per_mtok = NULL, output_cost_per_mtok = NULL
+ WHERE provider IN ('google','groq','nvidia','anthropic','meshapi');
+CREATE TABLE cost_backfills (name TEXT PRIMARY KEY, started_at TIMESTAMPTZ, finished_at TIMESTAMPTZ,
+  status TEXT,            -- running | done | partial (skipped; retried at next start)
+  rows_changed BIGINT, summary JSONB);
+```
+
+Down drops the columns, indexes and table; cleared catalog prices are not restored.
+
+### Request log schema (stable, export-ready)
+
+One row per inference request in `request_metadata`, one row per considered candidate (tried or skipped) in `request_attempts`, joined on `zer0_request_id` (+ `org_id`). Columns are only ever added; names and meanings below are stable for an export (BigQuery or other). Prompts, responses, provider error bodies and keys are never stored.
+
+`request_metadata` (request level):
+
+| Column | Type | Meaning |
+|---|---|---|
+| `created_at` | timestamptz | when the request was logged (end of the request) |
+| `org_id` | uuid | org |
+| `service_token_id` | uuid | calling service token (the agent); name in `service_tokens.name` (NULL after token deletion) |
+| `zer0_request_id` | text | router0 request id `r0-…` (`X-Router0-Request-Id`) |
+| `canonical_model` | text | resolved canonical model (or the requested name when unresolved) |
+| `alias` / `alias_step` | text / smallint | requested alias and the 0-based step that served it (NULL for plain models) |
+| `provider` | text | serving provider, `none` when nothing served it |
+| `model` | text | the serving provider's model id |
+| `provider_key_id` / `provider_key_label` | uuid / text | serving key (never key material) |
+| `status` | text | `success` \| `error` |
+| `http_status` / `error_code` | smallint / text | what the caller received; router0 error code on errors |
+| `attempt_count` | smallint | candidates tried or skipped (> 1 = failover) |
+| `input_tokens` / `output_tokens` | int | provider-reported usage |
+| `estimated_cost_usd` (= `cost_usd`) | numeric(14,8) | cost estimate, see Cost Estimation |
+| `cost_source` | text | `provider` \| `catalog` \| `table` \| `unknown`; NULL = nothing to price |
+| `latency_ms` | int | end-to-end, request received to last byte |
+| `ttft_ms` | int | streamed requests: request received to the first upstream chunk (NULL when not streamed or nothing served) |
+| `stream` | boolean | streamed request |
+
+`request_attempts` (attempt level): `zer0_request_id`, `org_id`, `attempt_order`, `alias_step`, `provider`, `model` (provider model id), `provider_key_id`, `provider_key_label`, `outcome` (`success`/`error`/`skipped`), `error_class` (router0 class), `skip_reason`, `provider_error_code` (provider's structured code, ≤ 200 chars), `http_status`, `retry_after_s`, `latency_ms`, `created_at`.
+
+Daily summary tables are not needed: every analytics query reads these two tables through the `(org_id, created_at)` and `(org_id, service_token_id, created_at)` indexes and is fast at current volume (about a thousand requests a day in December 2026). Add a daily rollup keyed by (org, day, token, model, provider, alias) if a 30-day query passes ~1 s.
+
+**Retention.** Nothing prunes the request log: no job deletes `request_metadata` or `request_attempts` rows (the only periodic delete is `provider_key_state`, expired cooldowns). History is removed only by cascade: deleting an org deletes its request log (`ON DELETE CASCADE`), and a deleted service token leaves its requests with `service_token_id` NULL (`ON DELETE SET NULL`); tokens are revoked, not deleted, by the API.
+
 ## Phase 3 Migrations
 
 ### 000021_key_budgets_balances
@@ -331,6 +385,18 @@ The legacy pool-router rate-limit counters and pool state are dropped, not porte
 - **Catalog rows:** written by discovery (on key add, on `POST /api/catalog/refresh`, every 6 h, and in Phase 2 on demand); flagged unavailable, never hard-deleted.
 - **Request metadata / attempts:** insert-only, async after the response completes; never contain prompt or response content.
 
-## Cost Estimation
+## Cost Estimation (SMA-159)
 
-`estimated_cost_usd` = tokens × the catalog row's `input_cost_per_mtok` / `output_cost_per_mtok` when present (OpenRouter `/models` returns pricing; Groq uses the static `groqPricing` table already in `groq.go`), else the existing `metadata.EstimateCost` table, else 0. For streaming, adapters send `stream_options: {"include_usage": true}` so token counts come from the provider's final usage chunk; the 4-chars-per-token approximation is used only when the provider sends no usage.
+`internal/pricing` prices every request; the first available source wins and is stored in `request_metadata.cost_source`:
+
+| `cost_source` | Where the price comes from |
+|---|---|
+| `provider` | the cost the provider reported in its response (`usage.cost` or a top-level/streamed-chunk `cost`, number or numeric string; OpenRouter, and Mesh API on streamed chunks per its SDK) |
+| `catalog` | the per-model list price from the provider's own model listing, stored in `org_model_catalog.input_cost_per_mtok` / `output_cost_per_mtok` (Mesh API `pricing.prompt_usd_per_1m`/`_per_1k`, OpenRouter, Together) |
+| `table` | router0's built-in table of vendor list prices (`internal/pricing/pricing.go`, sources and date in the file). Keyed by canonical model, so a reseller without a listed price is estimated at the vendor's list price; provider-specific entries (`groq:…`, `nvidia:…`) win. Supports prompt-length tiers (Claude Haiku 5.5 over 100K input tokens, Gemini 3.1 Pro over 200K) and dated prices (Gemini 3.6/3.8 Flash from 2027-01-01). |
+| `unknown` | no price anywhere: cost 0, shown as **unpriced** (dashboard, MCP `unpriced_requests`), never as $0 |
+| NULL | nothing to price (no tokens, e.g. a request that failed before any provider answered) |
+
+`estimated_cost_usd` (= `cost_usd`) = input × in-price + output × out-price per million. Cached-token discounts are not modelled (router0 does not record cached tokens), so estimates for heavily cached workloads are high. Budgets (`provider_key_spend`, `service_token_spend`) add successful requests' estimates. For streaming, adapters send `stream_options: {"include_usage": true}` so token counts come from the provider's final usage chunk.
+
+**Backfill.** `metadata.Backfill` (`internal/metadata/backfill.go`, version `2026-12-sma159`) re-prices rows with tokens whose `cost_source` is NULL (logged before 000028) or `unknown`: catalog price, else the table (the price in force at the group's latest request); with no price it keeps an old non-zero estimate (source `catalog`) or marks `unknown`. Provider-reported, catalog and table prices recorded since are never touched. The gateway runs it once at start-up, before serving, after a synchronous refresh of the catalogs whose listings carry prices (if a refresh fails it is skipped and retried at the next start), then rebuilds this month's spend counters. Each run is recorded in `cost_backfills` (before/after totals per org, all time and this month; every re-priced (org, provider, model) group; groups without a price; keys/tokens whose corrected month spend reached their budget) and logged (`cost backfill: …`). Hourly, stragglers (rows an older revision wrote during a rollout, unknown rows whose model has since gained a price) are re-priced the same way; a record is written only when something changed.

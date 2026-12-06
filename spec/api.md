@@ -310,9 +310,42 @@ Each request has `alias` (the requested alias, `null` for a plain model) and `al
  "next_before":"…"}
 ```
 
+Each request also has `cost_source` (`provider` | `catalog` | `table` | `unknown` = unpriced, `null` = nothing to price; data.md › Cost Estimation) and `ttft_ms` (streamed requests: ms to the first token, else `null`) (SMA-159).
+
 ### `GET /api/requests/{request_id}` — same object for one request; 404 for another org's request.
 
 ### `GET /api/costs` — existing endpoint, now grouped by org (provider, canonical model, key label) over the last 30 days. It also returns `by_token`: one row per service token (`token_id`, `token_name`, `revoked`, `request_count`, `error_count`, `estimated_cost_usd`), most expensive first.
+
+Each `costs` row also has `unpriced_requests` (requests with tokens but no known price; their cost is missing from `estimated_cost_usd`).
+
+## Analytics — SMA-159 (any org member; read only)
+
+Same queries as the MCP usage, reliability and latency tools (`internal/analytics`). Window: `range` = `24h` | `7d` (default) | `30d`, or `from` (+ optional `to`; RFC 3339 or `YYYY-MM-DD`, a date-only `to` includes that day; max 92 days). Filters: `token_id`, `model` (canonical), `provider` (serving provider; the attempt's provider for attempt lists), `alias`. Buckets are UTC hours for spans up to 48 h, else days. Cost counts successful requests; `unpriced_requests` counts requests with tokens but no price (missing, not $0). 400 `invalid_parameter` for a bad window or filter.
+
+A **stats** object: `key` (group rows), `requests`, `errors`, `error_rate`, `input_tokens`, `output_tokens`, `estimated_cost_usd`, `unpriced_requests`, `failover_requests` (`attempt_count > 1`), `recovered_by_failover`, `latency_ms` {`p50`, `p95`} (successful requests), `ttft_ms` {`p50`, `p95`} (successful streamed requests), `streamed_requests`.
+
+### `GET /api/analytics`
+
+Query: window, filters, `group_by` (`token` | `model` | `provider` | `alias`; default `model`) for `series_by_group`.
+
+```json
+{"range":"7d","from":"…","to":"…","bucket":"day","group_by":"token","filters":{},
+ "totals":{stats}, "month":{"month":"2026-12","spend_usd":12.3,"projected_usd":61.9,"days_elapsed":6.2,"days_in_month":31,"unpriced_requests":0,"method":"…"},
+ "series":[{"start":"…","requests":…,"errors":…,"input_tokens":…,"output_tokens":…,"estimated_cost_usd":…,"unpriced_requests":…,"failover_requests":…}],
+ "series_by_group":[{"start":"…","key":"sales0-2026-12", …}],
+ "breakdown":{"token":[stats],"model":[stats],"provider":[stats],"alias":[stats]},
+ "latency":[stats keyed "<model> @ <provider>"],
+ "failures":[{"provider":"anthropic","model":"claude-haiku-5-5","outcome":"error","error_type":"rate_limit","http_status":429,"provider_error_code":"rate_limit_error","count":3,"requests":3,"recovered":3,"last_at":"…"}],
+ "final_errors":[{"error_code":"rate_limited","http_status":429,"count":1}],
+ "recent_failovers":[request (as /api/requests, with trail)],
+ "options":{"tokens":[{"id":"…","name":"…","revoked":false}],"models":[],"providers":[],"aliases":[]}}
+```
+
+`series` is zero-filled; `series_by_group` has non-empty buckets only. `month` ignores the window: month-to-date spend and a straight-line month-end projection (spend ÷ days elapsed, at least 1, × days in month). `breakdown` lists at most 50 rows per group, most expensive first; `options` are the values seen in the window.
+
+### `GET /api/analytics/agents/{token_id}`
+
+One service token (404 for another org's token): window and filters as above, plus `token` {`id`, `name`, `revoked`, `monthly_budget_usd`, `month_spend_usd`}, `totals`, `month`, `series`, `series_by_model`, `models` (stats per "model @ provider"), `final_errors`, `failures`, `slowest` (10 slowest successful requests), `recent_failed` (10 most recent errors).
 
 `GET /api/pool` and `GET /api/attempts` are removed in Phase 1 (the trail is embedded in `/api/requests`).
 
@@ -340,18 +373,19 @@ Every read tool has `annotations.readOnlyHint: true` and an `inputSchema`; resul
 
 **Dashboard links:** when the optional env var `ROUTER0_DASHBOARD_URL` (absolute `http(s)` base URL of the dashboard, no query or fragment) is set, every result has `url`, the absolute link to the matching dashboard page. Unset or invalid: `url` is omitted.
 
-**Time window** (`get_usage`, `get_usage_timeseries`, `get_reliability`): either `period` (`today`, `7d`, `30d`, `this_month`, `last_month`) or a custom range `from` + optional `to` (UTC; `YYYY-MM-DD` or RFC 3339). Not both. A date-only `to` includes that whole day, an RFC 3339 `to` is exclusive, the default and upper bound is now. `from` must be in the past and before `to`; the range is at most 92 days. Results echo the resolved `from`/`to` and `period` (`custom` for a range).
+**Time window** (`get_usage`, `get_usage_timeseries`, `get_reliability`, `get_latency`): either `period` (`today`, `yesterday`, `7d`, `30d`, `this_month`, `last_month`; `today`/`yesterday` are UTC days) or a custom range `from` + optional `to` (UTC; `YYYY-MM-DD` or RFC 3339). Not both. A date-only `to` includes that whole day, an RFC 3339 `to` is exclusive, the default and upper bound is now. `from` must be in the past and before `to`; the range is at most 92 days. Results echo the resolved `from`/`to` and `period` (`custom` for a range).
 
-**Filters** (`get_usage`, `get_usage_timeseries`): `token?` (exact service-token name), `model?` (exact canonical model), `provider?`; each at most 200 characters; echoed in `filters`.
+**Filters** (`get_usage`, `get_usage_timeseries`, `get_reliability`, `get_latency`): `token?` (service-token name: the exact name, or every token named `<token>-…`, so `sales0` matches `sales0-2026-12`; the result lists `matched_tokens`), `model?` (exact canonical model), `provider?` (`mesh`/`aifiesta` normalise to `meshapi`, `gemini` to `google`; for `get_reliability`'s attempt lists it filters the attempt's provider), `alias?`; each at most 200 characters; echoed in `filters`. The usage, reliability and latency tools run the dashboard Analytics page's queries (`internal/analytics`), and their `url` is `/dashboard/analytics`. Usage rows and totals carry `unpriced_requests` (requests with tokens but no known price; their cost is missing, not zero), and cost counts successful requests.
 
 | Tool | Arguments | Result | `url` page |
 |---|---|---|---|
 | `list_models` | `query?`, `limit?` (1–200, default 50) | `models` [`id`, `providers`, `alias_of?`, and for aliases `strategy`, `capabilities`, `steps` [`provider` (`any` = org order), `model`, `weight`]], `total`, `truncated` | `/dashboard/catalog` |
 | `list_providers` | none | `providers` [`provider`, `keys`, `active_keys`, `month_spend_usd`], `month` | `/dashboard/keys` |
 | `get_credits` | none | `keys` [`provider`, `label`, `status`, `month_spend_usd`, `monthly_budget_usd`, `balance_status`, `remaining_usd`, `limit_usd`, `balance_polled_at`, `runout_estimate`] (max 200, `truncated`; only OpenRouter has live balances), `runout_method` | `/dashboard/keys` |
-| `get_usage` | time window (default `30d`), filters, `group_by?` (`model` default, `token` = service-token name, `provider`), `limit?` (1–100, default 20) | `groups` [`key`, `requests`, `errors`, `input_tokens`, `output_tokens`, `estimated_cost_usd`] by cost desc, `total`, `truncated`, `filters`, `from`, `to`; with `group_by=token` or a `token` filter also `tokens_url` (`/dashboard/tokens`) | `/dashboard/costs` |
-| `get_usage_timeseries` | time window (default `30d`), filters, `bucket?` (`auto` default, `hour`, `day`) | `bucket`, `buckets` [`start`, `requests`, `errors`, `input_tokens`, `output_tokens`, `estimated_cost_usd`] oldest first, zero-filled, `total`, `filters`, `from`, `to` | `/dashboard/costs` |
-| `get_reliability` | time window (default `7d`), `limit?` (1–50 rows per list, default 20) | `summary`, `final_errors`, `providers`, `attempt_failures`, `truncated`, `from`, `to` (below) | `/dashboard/requests` |
+| `get_usage` | time window (default `30d`), filters, `group_by?` (`model` default, `token` = service-token name, `provider`, `alias`), `limit?` (1–100, default 20) | `groups` [`key`, `requests`, `errors`, `input_tokens`, `output_tokens`, `estimated_cost_usd`, `unpriced_requests`] by cost desc, `total`, `truncated`, `filters`, `from`, `to`, `matched_tokens?`; with `group_by=token` or a `token` filter also `tokens_url` (`/dashboard/tokens`) | `/dashboard/analytics` |
+| `get_usage_timeseries` | time window (default `30d`), filters, `bucket?` (`auto` default, `hour`, `day`) | `bucket`, `buckets` [`start`, `requests`, `errors`, `input_tokens`, `output_tokens`, `estimated_cost_usd`, `unpriced_requests`] oldest first, zero-filled, `total`, `filters`, `from`, `to` | `/dashboard/analytics` |
+| `get_reliability` | time window (default `7d`), filters, `limit?` (1–50 rows per list, default 20) | `summary`, `final_errors`, `providers`, `attempt_failures`, `models`, `attempt_details`, `truncated`, `filters`, `from`, `to`, `requests_url` (`/dashboard/requests`) (below) | `/dashboard/analytics` |
+| `get_latency` | time window (default `7d`), filters, `group_by?` (`model_provider` default, `model`, `provider`, `token`, `alias`), `limit?` (1–50, default 20) | `rows` [`key`, `requests`, `errors`, `streamed_requests`, `latency_ms` {`p50`, `p95`}, `ttft_ms` {`p50`, `p95`}] slowest p95 first, `truncated`, `filters`, `from`, `to` | `/dashboard/analytics` |
 
 `get_usage_timeseries` buckets are UTC. `auto` is hourly for ranges up to 48 hours, else daily. `hour` is refused for ranges over 7 days, so a result has at most 169 hourly or 93 daily buckets.
 
@@ -362,7 +396,12 @@ Every read tool has `annotations.readOnlyHint: true` and an `inputSchema`; resul
 - `providers` [`provider`, `attempts_ok`, `attempts_error`, `attempts_skipped`, `success_latency_ms`]: per upstream attempt (`request_attempts`), latency of successful attempts.
 - `attempt_failures` [`provider`, `outcome` (`error` or `skipped`), `error_type`, `count`]: `error_type` is the error class (`rate_limit`, `insufficient_credits`, `auth`, `model_unavailable`, `bad_request`, `transient`) for errors and the skip reason (`rate_limited`, `credits_exhausted`, `budget_exhausted`, …) for skipped keys.
 
-Not available because it is not stored: error message text and provider error bodies, time to first token, per-attempt cost, and requests the recorder dropped.
+- `models` [`model` ("<canonical model> @ <provider>"; provider `none` = nothing could serve it), `requests`, `errors`, `error_rate`]: requests that ended in an error, most errors first (answers "which model failed most").
+- `attempt_details` [`provider`, `model` (provider model id), `outcome`, `error_type`, `http_status`, `provider_error_code`, `count`, `requests`, `recovered`, `last_at`]: failed and skipped attempts in detail, with how many of the affected requests a later attempt still served.
+
+`get_latency`: `latency_ms` is end-to-end latency of successful requests (request received to last byte); `ttft_ms` is time to the first upstream chunk of successful streamed requests (`null` without any). Both are p50/p95 over the window.
+
+Not available because it is not stored: error message text and provider error bodies, per-attempt cost, and requests the recorder dropped. Time to first token is recorded from SMA-159 on (older rows have none).
 
 `get_credits.runout_estimate` is an estimate, `null` unless the key has a polled balance (`remaining_usd`, last poll not `error`) and spend in the last 7 days: {`estimate: true`, `burn_usd_per_day`, `basis_days`, `days_left`, `runout_date`}. Method (also returned as `runout_method`): `burn_usd_per_day` = estimated cost of the key's successful requests in the last 7 days ÷ days covered (`basis_days`: 7, or the time since the key's first request in that window, minimum 1); `days_left` = `remaining_usd` ÷ `burn_usd_per_day`, counted from `balance_polled_at`, capped at 3650. It assumes a constant rate and ignores top-ups and spend outside router0. There is no balance history, so the burn rate comes from the request log, not from balance deltas.
 

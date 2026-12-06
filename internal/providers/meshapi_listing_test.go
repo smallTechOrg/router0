@@ -66,6 +66,16 @@ func TestMeshAPIListModelsBareArray(t *testing.T) {
 		if m.ID == "mistral/mistral-7b-instruct-v0" && (m.ContextWindow != 32768 || m.DisplayName != "Mistral 7B Instruct") {
 			t.Errorf("mistral fields: %+v", m)
 		}
+		// pricing.*_usd_per_1k (strings) -> USD per million; *_per_1m wins when present.
+		if m.ID == "mistral/mistral-7b-instruct-v0" && (!approx(m.InputCostPerMTok, 0.15) || !approx(m.OutputCostPerMTok, 0.60)) {
+			t.Errorf("mistral pricing: in=%v out=%v", m.InputCostPerMTok, m.OutputCostPerMTok)
+		}
+		if m.ID == "openai/gpt-5-pro" && (m.InputCostPerMTok != 15 || m.OutputCostPerMTok != 120) {
+			t.Errorf("gpt-5-pro pricing: in=%v out=%v", m.InputCostPerMTok, m.OutputCostPerMTok)
+		}
+		if m.ID == "openai/whisper-1" && (m.InputCostPerMTok != 0 || m.OutputCostPerMTok != 0) {
+			t.Errorf("no pricing object must stay unpriced: %+v", m)
+		}
 	}
 }
 
@@ -101,3 +111,5 @@ func TestMeshAPIListModelsUnparseable(t *testing.T) {
 		t.Fatalf("want transient invalid_response, got %#v", err)
 	}
 }
+
+func approx(a, b float64) bool { d := a - b; return d < 1e-9 && d > -1e-9 }

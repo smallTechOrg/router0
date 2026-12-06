@@ -32,7 +32,7 @@ export default function CostsPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Costs" subtitle="Estimated spend: this month per key, and the last 30 days by service token and by provider, model and key." />
+      <PageHeader title="Costs" subtitle={<>Estimated spend: this month per key, and the last 30 days by service token and by provider, model and key. Trends, agents and latency are on the <a href="/dashboard/analytics" className="text-indigo-300 hover:underline">Analytics</a> page.</>} />
       <ErrorBanner message={error} onRetry={() => reload()} />
       {loading && !data ? <Card><Loading /></Card> : (
         <>
@@ -121,7 +121,14 @@ export default function CostsPage() {
                       <td className={tdCls}>{num(r.request_count ?? r.requests).toLocaleString()}</td>
                       <td className={tdCls}>{num(r.input_tokens).toLocaleString()}</td>
                       <td className={tdCls}>{num(r.output_tokens).toLocaleString()}</td>
-                      <td className={`${tdCls} font-mono`}>${num(r.estimated_cost_usd).toFixed(6)}</td>
+                      <td className={`${tdCls} font-mono`}>
+                        ${num(r.estimated_cost_usd).toFixed(6)}
+                        {num(r.unpriced_requests) > 0 && (
+                          <span className="ml-1.5 rounded bg-amber-500/10 px-1.5 py-0.5 font-sans text-[11px] text-amber-300" title="Requests with tokens but no known price: their cost is missing, not zero.">
+                            +{num(r.unpriced_requests)} unpriced
+                          </span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

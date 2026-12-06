@@ -132,7 +132,7 @@ curl -X POST $ROUTER/api/aliases -H "Authorization: Bearer $JWT" -d '{
 
 ## Budgets, balances and key state
 
-**Monthly budgets.** `PATCH /api/keys/{id} {"monthly_budget_usd": 50}` (owner/admin; `null` removes it, `0` pauses the key; the smallest non-zero budget is `0.0001`). Each successful request adds its estimated cost to the key's spend for the current UTC month. Costs come from the provider's reported cost, router0's price table, or the catalog's per-model prices. Once spend reaches the budget, the key is skipped (`skip_reason: budget_exhausted`). If no other key can serve the request, the client gets `402 insufficient_credits`. Budgets reset at 00:00 UTC on the 1st. The counter is rebuilt from the request log on startup and every hour. The keys page shows spend against budget (estimated) and has a budget editor. The Costs page shows a bar per key.
+**Monthly budgets.** `PATCH /api/keys/{id} {"monthly_budget_usd": 50}` (owner/admin; `null` removes it, `0` pauses the key; the smallest non-zero budget is `0.0001`). Each successful request adds its estimated cost to the key's spend for the current UTC month. Costs come from the provider's reported cost, else the provider's listing price in the catalog, else router0's price table (see Analytics and cost estimates). Once spend reaches the budget, the key is skipped (`skip_reason: budget_exhausted`). If no other key can serve the request, the client gets `402 insufficient_credits`. Budgets reset at 00:00 UTC on the 1st. The counter is rebuilt from the request log on startup and every hour. The keys page shows spend against budget (estimated) and has a budget editor. The Costs page shows a bar per key.
 
 **Balances (OpenRouter).** router0 reads each active OpenRouter key's remaining balance (`GET /key`, plus `/credits` for keys without their own limit) on startup and every `ROUTER0_BALANCE_POLL_SECONDS` (600). The keys page "Poll balances" button, or `POST /api/keys/poll-balances`, does it on demand. A key at $0 is marked out of credits and skipped before it fails. The mark lasts one poll interval plus a minute, and a later poll with a positive balance clears it. A 402 from a live request is never cleared by a poll. Other providers have no per-key balance API and show "not available". On Cloud Run with request-based CPU (`--min-instances 0`), the periodic loop only runs while the service is handling traffic. The startup poll and the button still work.
 
@@ -143,6 +143,14 @@ curl -X POST $ROUTER/api/aliases -H "Authorization: Bearer $JWT" -d '{
 **Reset state.** `POST /api/keys/{id}/reset-state` (the keys page "Reset state" button) deletes a key's cooldown and out-of-credits rows, so the next request tries it again. It does not lift a budget; raise or remove the budget instead.
 
 With the mocks: set a key's budget to `0.0001` and send requests until it shows "budget reached". To run the balance poll against the mock, run `curl -X POST localhost:9902/_balance -d 0`, then click "Poll balances": `or-main` shows "out of credits" and is skipped. Then run `-d 5` and poll again to clear it.
+
+## Analytics and cost estimates
+
+**Costs.** Each request is priced from the first available source, recorded as `cost_source` on the request log: the cost the provider reports in its response (`provider`), the per-model price in the provider's own model listing stored in the catalog (`catalog`; Mesh API, OpenRouter, Together), router0's built-in table of vendor list prices (`table`, `internal/pricing/pricing.go`), else `unknown`, shown as **unpriced** (not $0). Budgets use these estimates. On upgrade the gateway re-prices the existing request log once at start-up (`cost backfill:` log lines, table `cost_backfills`). See `spec/data.md` › Cost Estimation.
+
+**Analytics page** (`/dashboard/analytics`, every org member): spend and tokens over time by agent (service token), model, provider or alias; month to date and a month-end projection; error rate, failovers and failed attempts; p50/p95 latency and time to first token per model and provider; a drilldown per agent with its budget, slowest and failed requests. API: `GET /api/analytics`, `GET /api/analytics/agents/{token_id}`. The same queries back the MCP tools `get_usage`, `get_usage_timeseries`, `get_reliability` and `get_latency`, so Zer0 can answer "what did sales0 spend this week?", "which model failed most yesterday?" and "how slow is gemini-4-argon on Mesh?".
+
+The request log schema (stable, for export) is in `spec/data.md` › Request log schema. Nothing prunes it.
 
 ## How the gateway behaves
 

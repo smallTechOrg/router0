@@ -41,15 +41,7 @@ func (p *GoogleProvider) openAICompatURL() string {
 	return base + "/v1beta/openai"
 }
 
-// Google pricing (USD per million tokens) — from https://ai.google.dev/pricing
-var googlePricing = map[string][2]float64{
-	"gemini-2.0-flash":      {0.10, 0.40},
-	"gemini-2.0-flash-lite": {0.075, 0.30},
-	"gemini-1.5-flash":      {0.075, 0.30},
-	"gemini-1.5-flash-8b":   {0.0375, 0.15},
-	"gemini-1.5-pro":        {1.25, 5.00},
-	"gemini-1.0-pro":        {0.50, 1.50},
-}
+// Gemini list prices live in internal/pricing (built-in table); the model listing carries none.
 
 // ---------------------------------------------------------------------------
 // Tool-call ids and thought signatures
@@ -722,10 +714,6 @@ func (p *GoogleProvider) ListModels(ctx context.Context, apiKey string) ([]Model
 				ParameterCountB:   paramB,
 				Architecture:      arch,
 				Extra:             map[string]any{"full_name": m.Name, "methods": methods},
-			}
-			if pr, ok := googlePricing[id]; ok {
-				info.InputCostPerMTok = pr[0]
-				info.OutputCostPerMTok = pr[1]
 			}
 			models = append(models, info)
 		}

@@ -588,8 +588,8 @@ func TestGoogleListModelsPaginationAndMethods(t *testing.T) {
 	if m := byID["no-methods-model"]; len(m.Extra["methods"].([]string)) != 0 {
 		t.Fatal("no-methods model must have empty methods")
 	}
-	if byID["gemini-2.0-flash"].InputCostPerMTok != 0.10 {
-		t.Fatal("pricing kept")
+	if byID["gemini-2.0-flash"].InputCostPerMTok != 0 {
+		t.Fatal("the Gemini listing carries no prices; the built-in table (internal/pricing) prices Gemini")
 	}
 }
 

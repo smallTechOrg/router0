@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zer0-router/zer0/internal/analytics"
 	"github.com/zer0-router/zer0/internal/zer0"
 )
 
@@ -50,8 +51,8 @@ func (f *fakeStore) UsageSeries(_ context.Context, org string, from, to time.Tim
 	return f.series, f.err
 }
 
-func (f *fakeStore) Reliability(_ context.Context, org string, from, to time.Time, limit int) (ReliabilityResult, error) {
-	f.gotOrg, f.gotFrom, f.gotTo = org, from, to
+func (f *fakeStore) Reliability(_ context.Context, org string, from, to time.Time, flt UsageFilter, limit int) (ReliabilityResult, error) {
+	f.gotOrg, f.gotFrom, f.gotTo, f.gotFilter = org, from, to, flt
 	f.storeCalls++
 	if f.err != nil {
 		return ReliabilityResult{}, f.err
@@ -62,6 +63,23 @@ func (f *fakeStore) Reliability(_ context.Context, org string, from, to time.Tim
 		Providers:   []ProviderReliability{{Provider: "groq", AttemptsOK: 8, AttemptsError: 3}},
 		Failures:    []AttemptFailure{{Provider: "groq", Outcome: "error", ErrorType: "rate_limit", Count: 3}},
 	}, nil
+}
+
+func (f *fakeStore) Latency(_ context.Context, org string, from, to time.Time, groupBy string, flt UsageFilter, limit int) ([]analytics.Stats, bool, error) {
+	f.gotOrg, f.gotFrom, f.gotTo, f.gotFilter, f.gotBucket = org, from, to, flt, groupBy
+	f.storeCalls++
+	if f.err != nil {
+		return nil, false, f.err
+	}
+	p := func(v int64) *int64 { return &v }
+	return []analytics.Stats{
+		{Key: "gemini-4-argon @ meshapi", Requests: 4, LatencyMs: analytics.Percentiles{P50: p(800), P95: p(2100)}, TTFTMs: analytics.Percentiles{P50: p(400), P95: p(900)}, StreamedRequests: 2},
+		{Key: "claude-haiku-5-5 @ anthropic", Requests: 9, LatencyMs: analytics.Percentiles{P50: p(500), P95: p(3000)}},
+	}, false, nil
+}
+
+func (f *fakeStore) MatchedTokens(_ context.Context, org, name string) ([]string, error) {
+	return []string{name + "-2026-12"}, nil
 }
 
 func (f *fakeStore) KeyBurn(_ context.Context, org string, from, to time.Time) (map[string]KeyBurn, error) {
@@ -246,13 +264,13 @@ func TestToolsList(t *testing.T) {
 			}
 		}
 	}
-	for _, n := range []string{"list_models", "list_providers", "get_credits", "get_usage", "get_usage_timeseries", "get_reliability"} {
+	for _, n := range []string{"list_models", "list_providers", "get_credits", "get_usage", "get_usage_timeseries", "get_reliability", "get_latency"} {
 		if !names[n] {
 			t.Errorf("missing %s", n)
 		}
 	}
-	if len(tools) != 6 {
-		t.Errorf("want 6 tools, got %d", len(tools))
+	if len(tools) != 7 {
+		t.Errorf("want 7 tools, got %d", len(tools))
 	}
 	for _, x := range tools {
 		if d := x.(map[string]any)["description"].(string); !strings.Contains(d, "dashboard") || !strings.Contains(d, "Use for") {
@@ -383,7 +401,8 @@ func errText(t *testing.T, s *Server, name, args string) string {
 func TestDashboardLinks(t *testing.T) {
 	want := map[string]string{
 		"list_models": "/dashboard/catalog", "list_providers": "/dashboard/keys", "get_credits": "/dashboard/keys",
-		"get_usage": "/dashboard/costs", "get_usage_timeseries": "/dashboard/costs", "get_reliability": "/dashboard/requests",
+		"get_usage": "/dashboard/analytics", "get_usage_timeseries": "/dashboard/analytics", "get_reliability": "/dashboard/analytics",
+		"get_latency": "/dashboard/analytics",
 	}
 	s := newSrv(&fakeStore{})
 	for name, page := range want {
@@ -391,7 +410,7 @@ func TestDashboardLinks(t *testing.T) {
 			t.Errorf("%s url = %v", name, got)
 		}
 	}
-	if got := sc(t, s, "get_usage", `{"group_by":"token"}`); got["tokens_url"] != dash+"/dashboard/tokens" || got["url"] != dash+"/dashboard/costs" {
+	if got := sc(t, s, "get_usage", `{"group_by":"token"}`); got["tokens_url"] != dash+"/dashboard/tokens" || got["url"] != dash+"/dashboard/analytics" {
 		t.Errorf("token urls: %v %v", got["url"], got["tokens_url"])
 	}
 	if got := sc(t, s, "get_usage", `{}`); got["tokens_url"] != nil {
@@ -635,5 +654,43 @@ func TestEstimateRunoutEdges(t *testing.T) {
 	// stale poll already past the projected run-out: 0 days left, never negative
 	if r := estimateRunout(KeyInfo{RemainingUSD: f(1), BalanceStatus: "ok", BalancePolledAt: "2026-03-01T00:00:00Z"}, burn, at); r == nil || r.DaysLeft != 0 {
 		t.Errorf("stale: %+v", r)
+	}
+}
+
+// The three questions Zer0 is asked (SMA-159) map onto tool arguments.
+func TestAnalyticsQuestions(t *testing.T) {
+	at := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
+	fixedNow(t, at)
+	st := &fakeStore{}
+	s := newSrv(st)
+
+	// "What did sales0 spend this week?"
+	got := sc(t, s, "get_usage", `{"token":"sales0","period":"7d"}`)
+	if st.gotFilter.Token != "sales0" || !st.gotFrom.Equal(at.AddDate(0, 0, -7)) || got["matched_tokens"].([]any)[0] != "sales0-2026-12" {
+		t.Fatalf("sales0 week: %+v %v", st.gotFilter, got["matched_tokens"])
+	}
+
+	// "Which model failed most yesterday?"
+	got = sc(t, s, "get_reliability", `{"period":"yesterday"}`)
+	day := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	if !st.gotFrom.Equal(day) || !st.gotTo.Equal(day.AddDate(0, 0, 1)) || got["period"] != "yesterday" {
+		t.Fatalf("yesterday window: %v %v", st.gotFrom, st.gotTo)
+	}
+	if _, ok := got["models"]; !ok {
+		t.Fatal("reliability must list models")
+	}
+
+	// "How slow is gemini-4-argon on Mesh?" ("Mesh" normalises to meshapi)
+	got = sc(t, s, "get_latency", `{"model":"gemini-4-argon","provider":"Mesh"}`)
+	if st.gotFilter.Model != "gemini-4-argon" || st.gotFilter.Provider != "meshapi" || st.gotBucket != "model_provider" || !st.gotFrom.Equal(at.AddDate(0, 0, -7)) {
+		t.Fatalf("latency args: %+v %s %v", st.gotFilter, st.gotBucket, st.gotFrom)
+	}
+	rows := got["rows"].([]any)
+	first := rows[0].(map[string]any)
+	if len(rows) != 2 || first["key"] != "claude-haiku-5-5 @ anthropic" { // slowest p95 first
+		t.Fatalf("latency rows: %v", rows)
+	}
+	if errText(t, s, "get_latency", `{"group_by":"nope"}`) == "" {
+		t.Fatal("bad group_by")
 	}
 }

@@ -11,6 +11,7 @@ const navItems = [
   { label: 'Requests', href: '/dashboard/requests' },
   { label: 'Catalog', href: '/dashboard/catalog' },
   { label: 'Aliases', href: '/dashboard/aliases' },
+  { label: 'Analytics', href: '/dashboard/analytics' },
   { label: 'Costs', href: '/dashboard/costs' },
 ];
 

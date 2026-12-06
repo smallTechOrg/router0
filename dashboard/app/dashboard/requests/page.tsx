@@ -3,6 +3,7 @@ import { Fragment, useCallback, useEffect, useState } from 'react';
 import { useAuth, useLoader } from '@/lib/hooks';
 import { ApiError, errorMessage, listRequests, listTokens, type RequestLog } from '@/lib/api';
 import FailoverTrail from '@/components/FailoverTrail';
+import { usd } from '@/components/SpendBar';
 import { btnGhost, Card, EmptyState, ErrorBanner, fmtTime, inputCls, Loading, PageHeader, tdCls, thCls } from '@/components/ui';
 import { useRouter } from 'next/navigation';
 
@@ -107,7 +108,7 @@ export default function RequestsPage() {
             <caption className="sr-only">Request log</caption>
             <thead>
               <tr className="border-b border-neutral-800">
-                {['Time', 'Token', 'Model', 'Alias', 'Provider', 'Key', 'Status', 'Latency', 'Tokens in/out', 'Attempts'].map((h) => (
+                {['Time', 'Token', 'Model', 'Alias', 'Provider', 'Key', 'Status', 'Latency', 'Tokens in/out', 'Est. cost', 'Attempts'].map((h) => (
                   <th key={h} scope="col" className={thCls}>{h}</th>
                 ))}
               </tr>
@@ -146,12 +147,19 @@ export default function RequestsPage() {
                       </td>
                       <td className={`${tdCls} whitespace-nowrap`}>{r.latency_ms != null ? `${r.latency_ms} ms` : '—'}</td>
                       <td className={`${tdCls} whitespace-nowrap`}>{r.input_tokens ?? '—'} / {r.output_tokens ?? '—'}</td>
+                      <td className={`${tdCls} whitespace-nowrap font-mono text-xs`}>
+                        {r.cost_source === 'unknown'
+                          ? <span className="rounded bg-amber-500/10 px-1.5 py-0.5 font-sans text-amber-300" title="No known price for this model: the cost is missing, not $0.">unpriced</span>
+                          : r.cost_source
+                            ? <span title={`Cost source: ${r.cost_source === 'provider' ? 'reported by the provider' : r.cost_source === 'catalog' ? "provider's list price" : "router0's price table"}`}>{usd(r.estimated_cost_usd ?? 0)}</span>
+                            : '—'}
+                      </td>
                       <td className={tdCls}>{r.attempt_count}</td>
                     </tr>
                     {isOpen && (
                       <tr className="border-b border-neutral-800/50 bg-neutral-950/60">
-                        <td colSpan={10} className="px-4 py-3">
-                          <p className="mb-2 font-mono text-xs text-neutral-500">{r.request_id}{r.stream ? ' · stream' : ''}</p>
+                        <td colSpan={11} className="px-4 py-3">
+                          <p className="mb-2 font-mono text-xs text-neutral-500">{r.request_id}{r.stream ? ' · stream' : ''}{r.ttft_ms != null ? ` · first token ${r.ttft_ms} ms` : ''}{r.cost_source ? ` · cost source ${r.cost_source}` : ''}</p>
                           <FailoverTrail trail={r.trail} />
                         </td>
                       </tr>

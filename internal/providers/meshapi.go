@@ -82,10 +82,32 @@ func (m *MeshAPIProvider) ListModels(ctx context.Context, apiKey string) ([]Mode
 		if v, ok := r["supports_tools"].(bool); ok {
 			extra["supports_tools"] = v
 		}
+		in, out := meshPricing(r)
 		models = append(models, ModelInfo{ID: id, DisplayName: name, ContextWindow: cw, SupportsStreaming: true,
-			Caps: meshCaps(r), Extra: extra})
+			InputCostPerMTok: in, OutputCostPerMTok: out, Caps: meshCaps(r), Extra: extra})
 	}
 	return models, nil
+}
+
+// meshPricing reads a listing entry's per-token prices in USD per million tokens:
+// pricing.prompt_usd_per_1m / completion_usd_per_1m, else the required
+// prompt_usd_per_1k / completion_usd_per_1k × 1000. Values are strings in Mesh's
+// spec (numbers are accepted too). Missing prices are 0 (not listed).
+func meshPricing(r map[string]any) (in, out float64) {
+	p, ok := r["pricing"].(map[string]any)
+	if !ok {
+		return 0, 0
+	}
+	read := func(perM, perK string) float64 {
+		if v, ok := parsePrice(p[perM]); ok {
+			return v
+		}
+		if v, ok := parsePrice(p[perK]); ok {
+			return v * 1000
+		}
+		return 0
+	}
+	return read("prompt_usd_per_1m", "prompt_usd_per_1k"), read("completion_usd_per_1m", "completion_usd_per_1k")
 }
 
 // meshCaps reads Mesh's per-model capability metadata: input_modalities
@@ -227,6 +249,7 @@ func meshStreamWire(ctx context.Context, base, apiKey string, wire openAIComplet
 					FinishReason string      `json:"finish_reason"`
 				} `json:"choices"`
 				Usage *openAIUsage    `json:"usage"`
+				Cost  flexCost        `json:"cost"`
 				Error json.RawMessage `json:"error"`
 			}
 			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
@@ -243,8 +266,10 @@ func meshStreamWire(ctx context.Context, base, apiKey string, wire openAIComplet
 				out.FinishReason = chunk.Choices[0].FinishReason
 			}
 			if chunk.Usage != nil {
-				out.Usage = &Usage{PromptTokens: chunk.Usage.PromptTokens, CompletionTokens: chunk.Usage.CompletionTokens, TotalTokens: chunk.Usage.TotalTokens}
+				out.Usage = chunk.Usage.toUsage(chunk.Cost)
+				observeResponseFields(httpReq.URL.Host, "stream_usage_chunk", []byte(data))
 			}
+			out.Cost = float64(chunk.Cost)
 			if !send(out) {
 				return
 			}
