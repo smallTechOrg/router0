@@ -181,7 +181,7 @@ UPDATE request_attempts SET outcome = CASE WHEN status = 'success' THEN 'success
 Column meanings in router0:
 - `request_metadata.provider` / `model` = winning provider and its `provider_model_id` (`'none'` when all failed); `canonical_model` = resolved canonical name (or the raw requested name when not found).
 - `request_metadata.status` = `success` | `error`.
-- `request_attempts.model` = `provider_model_id`; `error_class` = `providers.ErrorClass`; `error_message` = provider error code/type only (never body text).
+- `request_attempts.model` = `provider_model_id`; `error_class` = `providers.ErrorClass`; `provider_error_code` = provider error code/type (≤ 200 chars); `error_message` = the provider's error message text, sanitised (secrets redacted, ≤ 500 bytes; SMA-162), never the raw body.
 - Retention: indefinite; nothing prunes the request log (see Request log schema › Retention).
 
 ### 000019_provider_key_state

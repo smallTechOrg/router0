@@ -26,9 +26,9 @@ const (
 )
 
 // AttemptRecord is one considered candidate (attempted or skipped). It never
-// contains provider response bodies; Message is the provider's own error message
-// kept in memory only (for a 400 upstream_rejected_request) and must not be
-// persisted or logged.
+// contains provider response bodies; Message is the provider's own error
+// message (returned for a 400 upstream_rejected_request, and persisted in the
+// request log only through providers.SanitizeErrorMessage). Never log it.
 type AttemptRecord struct {
 	Candidate
 	Order      int
@@ -40,7 +40,7 @@ type AttemptRecord struct {
 
 	SkipReason string // skipped only: keystate reason
 	Code       string // provider's structured error code (<= 200 chars)
-	Message    string // in-memory only
+	Message    string // provider error message (stored sanitised; never logged)
 }
 
 // Result is the outcome of Executor.Run.

@@ -68,6 +68,17 @@ Failover in streaming happens only before the first chunk is written. If the ups
 | `Retry-After` | `12` (429 only) |
 | `X-Router0-Alias` | `chain` (only when `model` named an org alias; success and error) |
 | `X-Router0-Alias-Step` | `1` (alias requests, success only: 0-based index of the step that served, in the alias's definition order) |
+| `X-Router0-Dropped-Params` | `temperature,top_p` (success only, when router0 removed request parameters the serving model rejects; see Model compatibility below) |
+
+**Model compatibility (SMA-162).** Before each attempt router0 adapts the request to the candidate's model family (`internal/providers/compat.go`, rules keyed by the normalised provider model id, whichever provider serves it):
+
+| Model family | Change |
+|---|---|
+| Claude Opus ≥ 4.7, Sonnet ≥ 5, Haiku ≥ 5, Fable, Mythos | `temperature` and `top_p` dropped (the API answers 400 "`temperature` is deprecated for this model"). Opus 4.6, Sonnet 4.6, Haiku 4.5 and older keep them. |
+| Every Claude model | a `json_schema` `response_format` is rewritten for Claude structured outputs: `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `maxItems`, `uniqueItems`, `contains`, `minContains`, `maxContains`, `minProperties`, `maxProperties`, `patternProperties`, `propertyNames`, `not`, `minItems` other than 0/1 and unsupported string `format`s move into the field's `description` (e.g. `"(maximum: 1, minimum: 0)"`); `oneOf` becomes `anyOf`; every object gets `additionalProperties: false`. `minLength`, `maxLength`, `pattern`, `enum`, `const`, `anyOf`, `allOf`, `$ref`/`$defs` are kept (accepted). Property names are never touched. |
+| OpenAI reasoning models (`gpt-5*`, `o1`/`o3`/`o4*`) | `stop` dropped ("Unsupported parameter: 'stop'"). |
+
+The caller's response body is unchanged; the dropped parameters are reported in `X-Router0-Dropped-Params`.
 
 For an alias request, `model` in the body and `X-Router0-Canonical-Model` are the serving step's canonical model, and on errors each `router0.attempts` entry also carries `alias_step` and `model`.
 
@@ -342,10 +353,13 @@ Each request has `alias` (the requested alias, `null` for a plain model) and `al
   "status":"success","http_status":200,"error_code":null,"stream":true,
   "latency_ms":812,"input_tokens":12,"output_tokens":7,"estimated_cost_usd":0.0000126,"attempt_count":2,
   "trail":[
-    {"order":0,"provider":"groq","key_label":"groq-a","outcome":"error","class":"rate_limit","http_status":429,"latency_ms":95},
+    {"order":0,"provider":"groq","key_label":"groq-a","outcome":"error","class":"rate_limit","http_status":429,
+     "error_code":"rate_limit_exceeded","error_message":"Rate limit reached for model …","latency_ms":95},
     {"order":1,"provider":"groq","key_label":"groq-b","outcome":"success","latency_ms":717}]}],
  "next_before":"…"}
 ```
+
+Failed trail entries carry `error_code` (the provider's structured code) and `error_message` (the provider's message, secrets redacted, ≤ 500 bytes; SMA-162) when the provider sent them.
 
 Each request also has `cost_source` (`provider` | `catalog` | `table` | `unknown` = unpriced, `null` = nothing to price; data.md › Cost Estimation) and `ttft_ms` (streamed requests: ms to the first token, else `null`) (SMA-159).
 
@@ -372,7 +386,7 @@ Query: window, filters, `group_by` (`token` | `model` | `provider` | `alias` | `
  "series_by_group":[{"start":"…","key":"sales0-2026-12", …}],
  "breakdown":{"token":[stats],"model":[stats],"provider":[stats],"alias":[stats],"kind":[stats]},
  "latency":[stats keyed "<model> @ <provider>"],
- "failures":[{"provider":"anthropic","model":"claude-haiku-5-5","outcome":"error","error_type":"rate_limit","http_status":429,"provider_error_code":"rate_limit_error","count":3,"requests":3,"recovered":3,"last_at":"…"}],
+ "failures":[{"provider":"anthropic","model":"claude-haiku-5-5","outcome":"error","error_type":"rate_limit","http_status":429,"provider_error_code":"rate_limit_error","error_message":"Number of request tokens has exceeded your per-minute rate limit …","count":3,"requests":3,"recovered":3,"last_at":"…"}],
  "final_errors":[{"error_code":"rate_limited","http_status":429,"count":1}],
  "recent_failovers":[request (as /api/requests, with trail)],
  "options":{"tokens":[{"id":"…","name":"…","revoked":false}],"models":[],"providers":[],"aliases":[]}}
@@ -434,7 +448,7 @@ Every read tool has `annotations.readOnlyHint: true` and an `inputSchema`; resul
 - `attempt_failures` [`provider`, `outcome` (`error` or `skipped`), `error_type`, `count`]: `error_type` is the error class (`rate_limit`, `insufficient_credits`, `auth`, `model_unavailable`, `bad_request`, `transient`) for errors and the skip reason (`rate_limited`, `credits_exhausted`, `budget_exhausted`, …) for skipped keys.
 
 - `models` [`model` ("<canonical model> @ <provider>"; provider `none` = nothing could serve it), `requests`, `errors`, `error_rate`]: requests that ended in an error, most errors first (answers "which model failed most").
-- `attempt_details` [`provider`, `model` (provider model id), `outcome`, `error_type`, `http_status`, `provider_error_code`, `count`, `requests`, `recovered`, `last_at`]: failed and skipped attempts in detail, with how many of the affected requests a later attempt still served.
+- `attempt_details` [`provider`, `model` (provider model id), `outcome`, `error_type`, `http_status`, `provider_error_code`, `error_message` (the provider's message on the group's latest attempt that stored one), `count`, `requests`, `recovered`, `last_at`]: failed and skipped attempts in detail, with how many of the affected requests a later attempt still served.
 
 `get_latency`: `latency_ms` is end-to-end latency of successful requests (request received to last byte); `ttft_ms` is time to the first upstream chunk of successful streamed requests (`null` without any). Both are p50/p95 over the window.
 

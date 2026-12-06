@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -151,6 +152,107 @@ func TestAnthropicStopReasonMapping(t *testing.T) {
 	for in, want := range map[string]string{"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length", "tool_use": "tool_calls"} {
 		if got := mapStopReason(in); got != want {
 			t.Errorf("%s: %s", in, got)
+		}
+	}
+}
+
+func anthropicBodyMap(t *testing.T, req *ChatRequest) map[string]any {
+	t.Helper()
+	b, err := buildAnthropicBody(req, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestAnthropicDropsSamplingForNewClaude(t *testing.T) {
+	user := []ChatMessage{{Role: "user", Content: "x"}}
+	m := anthropicBodyMap(t, &ChatRequest{Model: "claude-sonnet-5-5", Messages: user, Temperature: f64(0.2), TopP: f64(0.9)})
+	if _, ok := m["temperature"]; ok {
+		t.Fatalf("temperature sent: %v", m)
+	}
+	if _, ok := m["top_p"]; ok {
+		t.Fatalf("top_p sent: %v", m)
+	}
+	m = anthropicBodyMap(t, &ChatRequest{Model: "claude-haiku-4-5", Messages: user, Temperature: f64(0.2)})
+	if m["temperature"] != 0.2 {
+		t.Fatalf("haiku 4.5 must keep temperature: %v", m)
+	}
+}
+
+func TestAnthropicResponseFormat(t *testing.T) {
+	user := []ChatMessage{{Role: "system", Content: "Be brief."}, {Role: "user", Content: "x"}}
+	var schema map[string]any
+	_ = json.Unmarshal([]byte(`{"type":"object","properties":{"confidence":{"type":"number","minimum":0,"maximum":1},"reason":{"type":"string","maxLength":300}},"required":["confidence","reason"]}`), &schema)
+	rf := map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "t", "strict": true, "schema": schema}}
+
+	// json_schema on a structured-outputs model -> output_config.format, rewritten.
+	m := anthropicBodyMap(t, &ChatRequest{Model: "claude-haiku-5-5", Messages: user, ResponseFormat: rf})
+	oc, _ := m["output_config"].(map[string]any)
+	f, _ := oc["format"].(map[string]any)
+	if f["type"] != "json_schema" {
+		t.Fatalf("output_config: %v", m)
+	}
+	b, _ := json.Marshal(f["schema"])
+	if s := string(b); strings.Contains(s, `"minimum"`) || !strings.Contains(s, `"additionalProperties":false`) ||
+		!strings.Contains(s, `(maximum: 1, minimum: 0)`) || !strings.Contains(s, `"maxLength":300`) {
+		t.Fatalf("schema: %s", s)
+	}
+	if m["system"] != "Be brief." {
+		t.Fatalf("system: %v", m["system"])
+	}
+
+	// json_schema on a model without structured outputs -> instruction with the schema.
+	m = anthropicBodyMap(t, &ChatRequest{Model: "claude-3-5-sonnet-20241022", Messages: user, ResponseFormat: rf})
+	if _, ok := m["output_config"]; ok {
+		t.Fatalf("old model got output_config: %v", m)
+	}
+	if s, _ := m["system"].(string); !strings.HasPrefix(s, "Be brief.\n\nRespond with a single valid JSON value that matches this JSON Schema") || !strings.Contains(s, `"confidence"`) {
+		t.Fatalf("system: %q", s)
+	}
+
+	// json_object -> instruction.
+	m = anthropicBodyMap(t, &ChatRequest{Model: "claude-haiku-5-5", Messages: user, ResponseFormat: map[string]any{"type": "json_object"}})
+	if s, _ := m["system"].(string); s != "Be brief.\n\n"+jsonObjectInstruction {
+		t.Fatalf("system: %q", s)
+	}
+	if _, ok := m["output_config"]; ok {
+		t.Fatal("json_object must not set output_config")
+	}
+
+	// text / absent -> nothing.
+	m = anthropicBodyMap(t, &ChatRequest{Model: "claude-haiku-5-5", Messages: user, ResponseFormat: map[string]any{"type": "text"}})
+	if _, ok := m["output_config"]; ok || m["system"] != "Be brief." {
+		t.Fatalf("text: %v", m)
+	}
+
+	// Invalid formats are a bad request before any upstream call.
+	for _, bad := range []any{map[string]any{"type": "xml"}, map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "x"}}, "json"} {
+		_, err := buildAnthropicBody(&ChatRequest{Model: "claude-haiku-5-5", Messages: user, ResponseFormat: bad}, false)
+		pe, ok := err.(*ProviderError)
+		if !ok || pe.Class != ErrorClassBadRequest || pe.Code != "invalid_response_format" {
+			t.Fatalf("%v: %v", bad, err)
+		}
+	}
+}
+
+func TestStripJSONFences(t *testing.T) {
+	cases := map[string]string{
+		"```json\n{\"a\": 1}\n```":     `{"a": 1}`,
+		"```\n[1,2]\n```":              `[1,2]`,
+		"  ```json\n{\"a\":1}```  ":    `{"a":1}`,
+		`{"a": 1}`:                     `{"a": 1}`,
+		"```json\nnot json\n```":       "```json\nnot json\n```",
+		"Here:\n```json\n{}\n```":      "Here:\n```json\n{}\n```",
+		"```json\n{}\n```\n```\n{}```": "```json\n{}\n```\n```\n{}```",
+	}
+	for in, want := range cases {
+		if got := stripJSONFences(in); got != want {
+			t.Errorf("%q: got %q want %q", in, got, want)
 		}
 	}
 }

@@ -89,15 +89,15 @@ func (f fixture) insert(t *testing.T, r row) string {
 
 func (f fixture) attempt(t *testing.T, rid, org, provider, model, outcome, class string, http int, at time.Time) {
 	t.Helper()
-	var c, h any
+	var c, h, msg any
 	if class != "" {
-		c = class
+		c, msg = class, provider+" says "+class
 	}
 	if http != 0 {
 		h = http
 	}
-	mustExec(t, f.pool, `INSERT INTO request_attempts (zer0_request_id, org_id, provider, model, status, outcome, error_class, http_status, provider_error_code, created_at)
-		VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9)`, rid, org, provider, model, outcome, c, h, c, at)
+	mustExec(t, f.pool, `INSERT INTO request_attempts (zer0_request_id, org_id, provider, model, status, outcome, error_class, http_status, provider_error_code, error_message, created_at)
+		VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10)`, rid, org, provider, model, outcome, c, h, c, msg, at)
 }
 
 func ip(v int) *int { return &v }
@@ -160,7 +160,8 @@ func TestAnalyticsQueries(t *testing.T) {
 		t.Fatalf("failures: %+v %v", fails, err)
 	}
 	for _, x := range fails {
-		if x.Provider == "anthropic" && (x.Model != "claude-haiku-5-5" || x.Recovered != 1 || *x.HTTPStatus != 429) {
+		if x.Provider == "anthropic" && (x.Model != "claude-haiku-5-5" || x.Recovered != 1 || *x.HTTPStatus != 429 ||
+			x.ErrorMessage == nil || !strings.HasPrefix(*x.ErrorMessage, "anthropic says ")) {
 			t.Errorf("anthropic failure: %+v", x)
 		}
 		if x.Provider == "meshapi" && x.Recovered != 0 {

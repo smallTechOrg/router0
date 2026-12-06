@@ -1,6 +1,7 @@
 // Package metadata writes the org request log (request_metadata + request_attempts).
 // It stores metadata only: never prompts, responses, tool arguments, provider
-// error bodies, provider keys or router0 tokens.
+// keys or router0 tokens. Of a provider error it stores the structured code and
+// the message text, sanitised (secret-looking strings redacted, <= 500 bytes).
 package metadata
 
 import (
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/zer0-router/zer0/internal/keystate"
 	"github.com/zer0-router/zer0/internal/metrics"
+	"github.com/zer0-router/zer0/internal/providers"
 )
 
 const (
@@ -37,10 +39,13 @@ type Attempt struct {
 	ErrorClass        string
 	SkipReason        string
 	ProviderErrorCode string // provider's structured code only, truncated to 200
-	HTTPStatus        int
-	RetryAfterS       int
-	LatencyMs         int64
-	AliasStep         *int // alias step the candidate came from (nil = plain model request)
+	// ErrorMessage is the provider's error message text, already sanitised
+	// (providers.SanitizeErrorMessage: secrets redacted, <= 500 bytes).
+	ErrorMessage string
+	HTTPStatus   int
+	RetryAfterS  int
+	LatencyMs    int64
+	AliasStep    *int // alias step the candidate came from (nil = plain model request)
 }
 
 // Request is one inference request.
@@ -209,7 +214,7 @@ const insertAttempt = `INSERT INTO request_attempts
  (zer0_request_id, org_id, provider, model, provider_key_id, provider_key_label, attempt_order, status, outcome,
   error_class, skip_reason, error_message, provider_error_code, http_status, retry_after_s, latency_ms, alias_step)
  VALUES ($1, NULLIF($2,'')::uuid, $3, $4, NULLIF($5,'')::uuid, NULLIF($6,''), $7, $8, $8,
-  NULLIF($9,''), NULLIF($10,''), NULLIF($11,''), NULLIF($11,''), NULLIF($12,0), NULLIF($13,0), $14, $15)`
+  NULLIF($9,''), NULLIF($10,''), NULLIF($16,''), NULLIF($11,''), NULLIF($12,0), NULLIF($13,0), $14, $15)`
 
 func (r *Recorder) write(ctx context.Context, q Request) error {
 	attempts := len(q.Attempts)
@@ -230,7 +235,8 @@ func (r *Recorder) write(ctx context.Context, q Request) error {
 		attempts, retry, q.Alias, q.AliasStep, q.CostSource, q.TTFTMs, q.Kind)
 	for _, a := range q.Attempts {
 		b.Queue(insertAttempt, q.RequestID, q.OrgID, a.Provider, a.Model, a.KeyID, a.KeyLabel, a.Order, a.Outcome,
-			a.ErrorClass, a.SkipReason, trunc(a.ProviderErrorCode, maxCodeLen), a.HTTPStatus, a.RetryAfterS, a.LatencyMs, a.AliasStep)
+			a.ErrorClass, a.SkipReason, trunc(a.ProviderErrorCode, maxCodeLen), a.HTTPStatus, a.RetryAfterS, a.LatencyMs, a.AliasStep,
+			providers.SanitizeErrorMessage(a.ErrorMessage))
 	}
 	// Month-to-date spend for budgets, in the same batch (one implicit
 	// transaction) as the request row, so the hourly reconcile from

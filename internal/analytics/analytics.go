@@ -263,16 +263,19 @@ func Fill(got []Point, from, to time.Time, bucket string) []Point {
 
 // Failure is a group of failed or skipped upstream attempts.
 type Failure struct {
-	Provider          string    `json:"provider"`
-	Model             string    `json:"model"`      // provider model id the attempt used
-	Outcome           string    `json:"outcome"`    // error | skipped
-	ErrorType         string    `json:"error_type"` // error class, or the skip reason
-	HTTPStatus        *int      `json:"http_status"`
-	ProviderErrorCode *string   `json:"provider_error_code"`
-	Count             int64     `json:"count"`
-	Requests          int64     `json:"requests"`  // distinct requests affected
-	Recovered         int64     `json:"recovered"` // of those, served by a later attempt
-	LastAt            time.Time `json:"last_at"`
+	Provider          string  `json:"provider"`
+	Model             string  `json:"model"`      // provider model id the attempt used
+	Outcome           string  `json:"outcome"`    // error | skipped
+	ErrorType         string  `json:"error_type"` // error class, or the skip reason
+	HTTPStatus        *int    `json:"http_status"`
+	ProviderErrorCode *string `json:"provider_error_code"`
+	// ErrorMessage is the provider's message on the group's most recent
+	// attempt that recorded one (sanitised, <= 500 bytes); null = none stored.
+	ErrorMessage *string   `json:"error_message"`
+	Count        int64     `json:"count"`
+	Requests     int64     `json:"requests"`  // distinct requests affected
+	Recovered    int64     `json:"recovered"` // of those, served by a later attempt
+	LastAt       time.Time `json:"last_at"`
 }
 
 // Failures groups failed and skipped attempts (request_attempts) of the
@@ -291,13 +294,14 @@ func Failures(ctx context.Context, db Querier, f Filter, limit int) ([]Failure, 
 SELECT ra.provider, ra.model, ra.outcome,
        COALESCE(CASE WHEN ra.outcome = 'skipped' THEN ra.skip_reason ELSE ra.error_class END, '(unknown)'),
        ra.http_status::int, ra.provider_error_code,
+       (ARRAY_AGG(ra.error_message ORDER BY ra.created_at DESC) FILTER (WHERE ra.error_message IS NOT NULL))[1],
        COUNT(*), COUNT(DISTINCT rm.zer0_request_id),
        COUNT(DISTINCT rm.zer0_request_id) FILTER (WHERE rm.status = 'success'),
        MAX(ra.created_at)
   FROM request_attempts ra
   JOIN request_metadata rm ON rm.zer0_request_id = ra.zer0_request_id AND rm.org_id = ra.org_id
   LEFT JOIN service_tokens t ON t.id = rm.service_token_id AND t.org_id = rm.org_id`+w+` AND ra.outcome <> 'success'
- GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 7 DESC, 1, 2, 3, 4`, args...)
+ GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 8 DESC, 1, 2, 3, 4`, args...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -306,7 +310,7 @@ SELECT ra.provider, ra.model, ra.outcome,
 	truncated := false
 	for rows.Next() {
 		var x Failure
-		if err := rows.Scan(&x.Provider, &x.Model, &x.Outcome, &x.ErrorType, &x.HTTPStatus, &x.ProviderErrorCode,
+		if err := rows.Scan(&x.Provider, &x.Model, &x.Outcome, &x.ErrorType, &x.HTTPStatus, &x.ProviderErrorCode, &x.ErrorMessage,
 			&x.Count, &x.Requests, &x.Recovered, &x.LastAt); err != nil {
 			return nil, false, err
 		}

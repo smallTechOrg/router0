@@ -191,6 +191,9 @@ func (a *AnthropicProvider) Complete(ctx context.Context, req *ChatRequest, apiK
 	if err != nil {
 		return nil, &ProviderError{Class: ErrorClassTransient, HTTP: resp.StatusCode, Code: "invalid_response", Message: "provider returned an unparseable response"}
 	}
+	if wantsJSONText(req) {
+		out.Content = stripJSONFences(out.Content)
+	}
 	out.RateLimit = parseAnthropicRateLimit(resp.Header)
 	return out, nil
 }
@@ -249,16 +252,26 @@ func (a *AnthropicProvider) ProbeModel(ctx context.Context, apiKey, model string
 
 // anthropicCaps: every Claude model listed for the Messages API supports tool
 // use (router0 translates OpenAI tools to it); vision comes from the Models
-// API's capabilities.image_input when present. JSON stays unknown: the adapter
-// does not forward response_format to the Messages API.
-func anthropicCaps(image *struct {
-	Supported bool `json:"supported"`
-}) ModelCaps {
+// API's capabilities.image_input when present. JSON: response_format is
+// translated (json_schema -> structured outputs, json_object -> instruction),
+// so JSON is "yes" when the Models API reports structured_outputs, else per
+// the model-family rule.
+func anthropicCaps(id string, image, structured *anthropicCapFlag) ModelCaps {
 	c := ModelCaps{Tools: Bool(true)}
 	if image != nil {
 		c.Vision = Bool(image.Supported)
 	}
+	switch {
+	case structured != nil:
+		c.JSON = Bool(structured.Supported)
+	case supportsStructuredOutputs(id):
+		c.JSON = Bool(true)
+	}
 	return c
+}
+
+type anthropicCapFlag struct {
+	Supported bool `json:"supported"`
 }
 
 func (a *AnthropicProvider) ListModels(ctx context.Context, apiKey string) ([]ModelInfo, error) {
@@ -290,9 +303,8 @@ func (a *AnthropicProvider) ListModels(ctx context.Context, apiKey string) ([]Mo
 				MaxInputTokens int    `json:"max_input_tokens"`
 				MaxTokens      int    `json:"max_tokens"`
 				Capabilities   struct {
-					ImageInput *struct {
-						Supported bool `json:"supported"`
-					} `json:"image_input"`
+					ImageInput        *anthropicCapFlag `json:"image_input"`
+					StructuredOutputs *anthropicCapFlag `json:"structured_outputs"`
 				} `json:"capabilities"`
 			} `json:"data"`
 			HasMore bool   `json:"has_more"`
@@ -322,7 +334,7 @@ func (a *AnthropicProvider) ListModels(ctx context.Context, apiKey string) ([]Mo
 				ContextWindow:     m.MaxInputTokens,
 				MaxOutputTokens:   m.MaxTokens,
 				SupportsStreaming: true,
-				Caps:              anthropicCaps(m.Capabilities.ImageInput),
+				Caps:              anthropicCaps(m.ID, m.Capabilities.ImageInput, m.Capabilities.StructuredOutputs),
 			})
 		}
 		if !body.HasMore || body.LastID == "" || body.LastID == afterID {

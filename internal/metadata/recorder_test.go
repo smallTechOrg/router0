@@ -54,7 +54,8 @@ func TestRecorderWritesRequestAndAttempts(t *testing.T) {
 		Stream: true,
 		Attempts: []Attempt{
 			{Order: 0, Provider: "groq", Model: "llama-3.3-70b-versatile", KeyLabel: "groq-a", Outcome: "error", ErrorClass: "rate_limit",
-				ProviderErrorCode: strings.Repeat("c", 300), HTTPStatus: 429, RetryAfterS: 12, LatencyMs: 95},
+				ProviderErrorCode: strings.Repeat("c", 300), ErrorMessage: "Rate limited for key sk-ant-api03-SECRETSECRET1234 " + strings.Repeat("m ", 400),
+				HTTPStatus: 429, RetryAfterS: 12, LatencyMs: 95},
 			{Order: 1, Provider: "groq", Model: "llama-3.3-70b-versatile", KeyLabel: "groq-c", Outcome: "skipped", ErrorClass: "rate_limit", SkipReason: "rate_limited", RetryAfterS: 5},
 			{Order: 2, Provider: "groq", Model: "llama-3.3-70b-versatile", KeyLabel: "groq-b", Outcome: "success", LatencyMs: 717},
 		},
@@ -92,7 +93,7 @@ func TestRecorderWritesRequestAndAttempts(t *testing.T) {
 		}
 		got = append(got, fmt.Sprintf("%d|%s|%s|%s|%d|%d|%d|%s", ord, out, cl, sr, ra, l1, l2, lbl))
 	}
-	want := []string{"0|error|rate_limit||12|200|200|groq-a", "1|skipped|rate_limit|rate_limited|5|0|0|groq-c", "2|success|||0|0|0|groq-b"}
+	want := []string{"0|error|rate_limit||12|200|498|groq-a", "1|skipped|rate_limit|rate_limited|5|0|0|groq-c", "2|success|||0|0|0|groq-b"}
 	if len(got) != 3 {
 		t.Fatalf("got %v", got)
 	}
@@ -100,6 +101,13 @@ func TestRecorderWritesRequestAndAttempts(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("attempt %d: got %q want %q", i, got[i], want[i])
 		}
+	}
+	var msg string
+	if err := db.QueryRow(ctx, `SELECT error_message FROM request_attempts WHERE zer0_request_id=$1 AND attempt_order=0`, rid).Scan(&msg); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(msg, "Rate limited for key [redacted] m m") || strings.Contains(msg, "SECRET") || len(msg) > 500 {
+		t.Fatalf("stored message %q", msg)
 	}
 }
 

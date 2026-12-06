@@ -194,6 +194,10 @@ export interface TrailStep {
   http_status?: number;
   latency_ms?: number;
   retry_after_s?: number;
+  /** Provider's structured error code/type (failed attempts). */
+  error_code?: string;
+  /** Provider's error message (failed attempts; secrets redacted, max 500 chars). */
+  error_message?: string;
   /** Alias step the attempt came from (alias requests only). */
   alias_step?: number;
 }
@@ -439,6 +443,8 @@ export interface AnalyticsFailure {
   error_type: string;
   http_status: number | null;
   provider_error_code: string | null;
+  /** Provider's message on the group's latest attempt that recorded one. */
+  error_message: string | null;
   count: number;
   requests: number;
   recovered: number;

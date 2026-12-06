@@ -3,6 +3,7 @@ package providers
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 	"strings"
 )
 
@@ -110,7 +111,106 @@ type anthropicRequest struct {
 	StopSequences []string             `json:"stop_sequences,omitempty"`
 	Tools         []anthropicTool      `json:"tools,omitempty"`
 	ToolChoice    *anthropicToolChoice `json:"tool_choice,omitempty"`
+	OutputConfig  *anthropicOutputCfg  `json:"output_config,omitempty"`
 	Stream        bool                 `json:"stream,omitempty"`
+}
+
+// anthropicOutputCfg is the Messages API output_config; Format is a structured
+// output: {"type":"json_schema","schema":{...}}.
+type anthropicOutputCfg struct {
+	Format *anthropicOutputFormat `json:"format,omitempty"`
+}
+
+type anthropicOutputFormat struct {
+	Type   string         `json:"type"`
+	Schema map[string]any `json:"schema"`
+}
+
+// jsonObjectInstruction is added to the system prompt for response_format
+// json_object (the Messages API has no schema-less JSON mode).
+const jsonObjectInstruction = "Respond with a single valid JSON object and nothing else: no markdown code fences, no text before or after it."
+
+// responseFormat is a parsed OpenAI response_format.
+type responseFormat struct {
+	Type   string         // "" (absent) | text | json_object | json_schema
+	Schema map[string]any // json_schema only
+}
+
+// parseResponseFormat reads {"type":"text"|"json_object"} or
+// {"type":"json_schema","json_schema":{"name","schema",...}}.
+func parseResponseFormat(rf any) (responseFormat, error) {
+	if rf == nil {
+		return responseFormat{}, nil
+	}
+	m, ok := rf.(map[string]any)
+	if !ok {
+		b, err := json.Marshal(rf)
+		if err != nil || json.Unmarshal(b, &m) != nil {
+			return responseFormat{}, badRequest("invalid_response_format", "response_format must be an object")
+		}
+	}
+	t, _ := m["type"].(string)
+	switch t {
+	case "", "text":
+		return responseFormat{Type: t}, nil
+	case "json_object":
+		return responseFormat{Type: t}, nil
+	case "json_schema":
+		js, _ := m["json_schema"].(map[string]any)
+		schema, _ := js["schema"].(map[string]any)
+		if schema == nil {
+			return responseFormat{}, badRequest("invalid_response_format", "response_format json_schema needs json_schema.schema (a JSON Schema object)")
+		}
+		return responseFormat{Type: t, Schema: schema}, nil
+	}
+	return responseFormat{}, badRequest("invalid_response_format", "unsupported response_format type "+strconv.Quote(t))
+}
+
+// supportsStructuredOutputs: Claude structured outputs (output_config.format)
+// exist on Haiku 4.5, Sonnet 4.5, Opus 4.1 and every later model. Older models
+// get the schema as an instruction instead.
+func supportsStructuredOutputs(model string) bool {
+	f := ModelFamily(model)
+	if !f.Claude {
+		return false
+	}
+	switch f.Tier {
+	case "opus":
+		return f.AtLeast(4, 1)
+	case "sonnet", "haiku":
+		return f.AtLeast(4, 5)
+	case "fable", "mythos":
+		return true
+	}
+	return f.AtLeast(5, 0)
+}
+
+// wantsJSONText reports whether the response is JSON requested by instruction
+// only (not enforced), so stray markdown fences should be removed.
+func wantsJSONText(req *ChatRequest) bool {
+	rf, err := parseResponseFormat(req.ResponseFormat)
+	if err != nil {
+		return false
+	}
+	return rf.Type == "json_object" || (rf.Type == "json_schema" && !supportsStructuredOutputs(req.Model))
+}
+
+// stripJSONFences unwraps a reply that is exactly one fenced code block
+// (```json ... ```); anything else is returned unchanged.
+func stripJSONFences(s string) string {
+	t := strings.TrimSpace(s)
+	if !strings.HasPrefix(t, "```") || !strings.HasSuffix(t, "```") || len(t) < 6 {
+		return s
+	}
+	inner := strings.TrimSuffix(t[3:], "```")
+	if nl := strings.IndexByte(inner, '\n'); nl >= 0 && !strings.ContainsAny(inner[:nl], "{[") {
+		inner = inner[nl+1:] // drop the language tag line ("json")
+	}
+	inner = strings.TrimSpace(inner)
+	if strings.Contains(inner, "```") || !json.Valid([]byte(inner)) {
+		return s
+	}
+	return inner
 }
 
 func badRequest(code, msg string) *ProviderError {
@@ -120,7 +220,14 @@ func badRequest(code, msg string) *ProviderError {
 // buildAnthropicBody translates an OpenAI-shaped ChatRequest into the JSON body
 // for POST /v1/messages. Errors are *ProviderError (bad_request) raised before
 // any upstream call.
-func buildAnthropicBody(req *ChatRequest, stream bool) ([]byte, error) {
+func buildAnthropicBody(in *ChatRequest, stream bool) ([]byte, error) {
+	r := *in
+	req := &r
+	ApplyModelCompat(req) // idempotent; the handler normally applied it already
+	rf, err := parseResponseFormat(req.ResponseFormat)
+	if err != nil {
+		return nil, err
+	}
 	out := anthropicRequest{
 		Model:         req.Model,
 		MaxTokens:     req.MaxTokens,
@@ -187,6 +294,17 @@ func buildAnthropicBody(req *ChatRequest, stream bool) ([]byte, error) {
 		default:
 			return nil, badRequest("invalid_role", "unsupported message role")
 		}
+	}
+	switch rf.Type {
+	case "json_schema":
+		if supportsStructuredOutputs(req.Model) {
+			out.OutputConfig = &anthropicOutputCfg{Format: &anthropicOutputFormat{Type: "json_schema", Schema: ClaudeSchema(rf.Schema)}}
+		} else {
+			b, _ := json.Marshal(rf.Schema)
+			system = append(system, "Respond with a single valid JSON value that matches this JSON Schema, and nothing else (no markdown code fences, no other text):\n"+string(b))
+		}
+	case "json_object":
+		system = append(system, jsonObjectInstruction)
 	}
 	out.System = strings.Join(system, "\n\n")
 	out.Messages = msgs

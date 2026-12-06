@@ -88,7 +88,7 @@ A requested name that is an org alias (`org_model_aliases`, model-catalog.md ›
 
 ### Response headers
 
-`X-Router0-Request-Id`, `X-Router0-Canonical-Model`, `X-Router0-Attempts` always. `X-Router0-Provider`, `X-Router0-Model`, `X-Router0-Key`, `X-Router0-Latency-Ms` on success. `Retry-After` on 429. For an alias request: `X-Router0-Alias` always, `X-Router0-Alias-Step` on success.
+`X-Router0-Request-Id`, `X-Router0-Canonical-Model`, `X-Router0-Attempts` always. `X-Router0-Provider`, `X-Router0-Model`, `X-Router0-Key`, `X-Router0-Latency-Ms` on success. `Retry-After` on 429. For an alias request: `X-Router0-Alias` always, `X-Router0-Alias-Step` on success. `X-Router0-Dropped-Params` on success when the serving model's compatibility rules removed parameters (api.md › Model compatibility).
 
 ### Legacy code
 

@@ -175,10 +175,11 @@ const (
 
 // ProviderError is a classified provider failure.
 //
-// Message is the provider's own error message: it is kept in memory only (it may
-// be returned to the caller for a bad_request) and must never be persisted or
-// logged. Code is the provider's structured error code/type (<= 200 chars) and
-// is the only part that may be persisted. Error() deliberately omits Message.
+// Message is the provider's own error message (<= 1000 chars): it may be
+// returned to the caller for a bad_request, and is persisted in the request log
+// only after SanitizeErrorMessage (secrets redacted, <= 500 bytes); it is never
+// logged. Code is the provider's structured error code/type (<= 200 chars).
+// Error() deliberately omits Message.
 type ProviderError struct {
 	Class      ErrorClass
 	HTTP       int

@@ -32,8 +32,10 @@ type trailEntry struct {
 	SkipReason *string `json:"skip_reason,omitempty"`
 	RetryAfter *int    `json:"retry_after_s,omitempty"`
 	ErrorCode  *string `json:"error_code,omitempty"`
-	LatencyMs  int     `json:"latency_ms"`
-	AliasStep  *int    `json:"alias_step,omitempty"`
+	// ErrorMessage is the provider's error message (sanitised, <= 500 bytes).
+	ErrorMessage *string `json:"error_message,omitempty"`
+	LatencyMs    int     `json:"latency_ms"`
+	AliasStep    *int    `json:"alias_step,omitempty"`
 }
 
 type requestItem struct {
@@ -133,7 +135,7 @@ func attachTrails(ctx context.Context, db pgQuerier, orgID string, items []reque
 	}
 	rows, err := db.Query(ctx, `
 		SELECT zer0_request_id, attempt_order::int, provider, provider_key_label, outcome,
-		       error_class, http_status::int, skip_reason, retry_after_s, provider_error_code, latency_ms, alias_step::int
+		       error_class, http_status::int, skip_reason, retry_after_s, provider_error_code, error_message, latency_ms, alias_step::int
 		FROM request_attempts
 		WHERE org_id = $1 AND zer0_request_id = ANY($2)
 		ORDER BY zer0_request_id, attempt_order, created_at, id`, orgID, ids)
@@ -145,7 +147,7 @@ func attachTrails(ctx context.Context, db pgQuerier, orgID string, items []reque
 		var rid string
 		var e trailEntry
 		if err := rows.Scan(&rid, &e.Order, &e.Provider, &e.KeyLabel, &e.Outcome, &e.Class,
-			&e.HTTPStatus, &e.SkipReason, &e.RetryAfter, &e.ErrorCode, &e.LatencyMs, &e.AliasStep); err != nil {
+			&e.HTTPStatus, &e.SkipReason, &e.RetryAfter, &e.ErrorCode, &e.ErrorMessage, &e.LatencyMs, &e.AliasStep); err != nil {
 			return err
 		}
 		if it, ok := idx[rid]; ok {

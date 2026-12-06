@@ -353,7 +353,7 @@ func toMetaAttempts(in []routing.AttemptRecord, alias bool) []metadata.Attempt {
 	for i, a := range in {
 		out[i] = metadata.Attempt{
 			Order: a.Order, Provider: a.Provider, Model: a.ProviderModelID, KeyID: a.KeyID, KeyLabel: a.KeyLabel,
-			Outcome: a.Outcome, ErrorClass: a.Class, SkipReason: a.SkipReason, ProviderErrorCode: a.Code,
+			Outcome: a.Outcome, ErrorClass: a.Class, SkipReason: a.SkipReason, ProviderErrorCode: a.Code, ErrorMessage: a.Message,
 			HTTPStatus: a.HTTP, RetryAfterS: retryAfterSeconds(a.RetryAfter), LatencyMs: a.LatencyMs,
 		}
 		if alias {
@@ -571,12 +571,32 @@ func setWinnerHeaders(w http.ResponseWriter, c *routing.Candidate, lat time.Dura
 	w.Header().Set("X-Router0-Latency-Ms", strconv.FormatInt(lat.Milliseconds(), 10))
 }
 
+// applyCompat adapts one attempt's request to the candidate's model (drops
+// parameters the model rejects, rewrites a json_schema for Claude) and returns
+// the dropped parameter names.
+func applyCompat(req *providers.ChatRequest, c routing.Candidate) []string {
+	dropped := providers.ApplyModelCompat(req)
+	if len(dropped) > 0 {
+		slog.Debug("params_dropped", "provider", c.Provider, "model", c.ProviderModelID, "params", strings.Join(dropped, ","))
+	}
+	return dropped
+}
+
+// setDroppedHeader reports parameters router0 removed because the serving
+// model rejects them (X-Router0-Dropped-Params: temperature,top_p).
+func setDroppedHeader(w http.ResponseWriter, dropped []string) {
+	if len(dropped) > 0 {
+		w.Header().Set("X-Router0-Dropped-Params", strings.Join(dropped, ","))
+	}
+}
+
 // ---- non-streaming ----
 
 func (h *InferenceHandler) serveBlocking(w http.ResponseWriter, r *http.Request, rs *reqState, base *providers.ChatRequest,
 	plan []routing.Candidate, secret func(routing.Candidate) (string, error)) {
 	ex := rs.executor(h.exec).ForRequest(rs.orgID, rs.requested, secret)
 	var resp *providers.ChatResponse
+	var dropped []string
 	res := ex.Run(r.Context(), plan, func(ctx context.Context, c routing.Candidate, apiKey string) error {
 		prov, err := providers.Get(c.Provider)
 		if err != nil {
@@ -585,11 +605,12 @@ func (h *InferenceHandler) serveBlocking(w http.ResponseWriter, r *http.Request,
 		req := *base
 		req.Model = c.ProviderModelID
 		req.Stream = false
+		dp := applyCompat(&req, c)
 		out, err := prov.Complete(ctx, &req, apiKey)
 		if err != nil {
 			return err
 		}
-		resp = out
+		resp, dropped = out, dp
 		return nil
 	})
 	if res.Winner == nil || resp == nil {
@@ -600,6 +621,7 @@ func (h *InferenceHandler) serveBlocking(w http.ResponseWriter, r *http.Request,
 	lat := time.Since(rs.start)
 	h.setBaseHeaders(w, rs, len(res.Attempts))
 	setWinnerHeaders(w, res.Winner, lat)
+	setDroppedHeader(w, dropped)
 
 	msg := map[string]any{"role": "assistant", "content": resp.Content}
 	if len(resp.ToolCalls) > 0 {
@@ -636,9 +658,10 @@ func (h *InferenceHandler) serveBlocking(w http.ResponseWriter, r *http.Request,
 // ---- streaming ----
 
 type committedStream struct {
-	ch     <-chan providers.ChatChunk
-	first  providers.ChatChunk
-	cancel context.CancelFunc
+	ch      <-chan providers.ChatChunk
+	first   providers.ChatChunk
+	cancel  context.CancelFunc
+	dropped []string // request parameters dropped for the serving model
 }
 
 func (h *InferenceHandler) serveStream(w http.ResponseWriter, r *http.Request, rs *reqState, base *providers.ChatRequest,
@@ -671,6 +694,7 @@ func (h *InferenceHandler) serveStream(w http.ResponseWriter, r *http.Request, r
 		req := *base
 		req.Model = c.ProviderModelID
 		req.Stream = true
+		dp := applyCompat(&req, c)
 		ch, err := prov.Stream(sctx, &req, apiKey)
 		if err != nil {
 			return fail(err)
@@ -688,7 +712,7 @@ func (h *InferenceHandler) serveStream(w http.ResponseWriter, r *http.Request, r
 			if !timer.Stop() { // the first-byte timer already fired
 				return fail(nil)
 			}
-			cs = &committedStream{ch: ch, first: chunk, cancel: cancel}
+			cs = &committedStream{ch: ch, first: chunk, cancel: cancel, dropped: dp}
 			return nil
 		case <-sctx.Done():
 			return fail(sctx.Err())
@@ -706,6 +730,7 @@ func (h *InferenceHandler) serveStream(w http.ResponseWriter, r *http.Request, r
 	rs.adoptWinner(win)
 	h.setBaseHeaders(w, rs, len(res.Attempts))
 	setWinnerHeaders(w, win, time.Since(rs.start))
+	setDroppedHeader(w, cs.dropped)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -782,7 +807,7 @@ loop:
 		o.status, o.errorCode = "error", "stream_interrupted"
 		if n := len(o.attempts); n > 0 {
 			last := o.attempts[n-1]
-			last.Outcome, last.Class, last.HTTP, last.Code = routing.OutcomeError, string(streamErr.Class), streamErr.HTTP, streamErr.Code
+			last.Outcome, last.Class, last.HTTP, last.Code, last.Message = routing.OutcomeError, string(streamErr.Class), streamErr.HTTP, streamErr.Code, streamErr.Message
 			o.attempts = append(append([]routing.AttemptRecord{}, o.attempts[:n-1]...), last)
 		}
 		slog.Warn("attempt_failed", "provider", win.Provider, "key_label", win.KeyLabel, "class", streamErr.Class, "code", streamErr.Code, "mid_stream", true)
