@@ -64,6 +64,21 @@ type InferenceConfig struct {
 	// TokenBudgets enforces per-service-token monthly budgets (tokens.BudgetGuard);
 	// optional (nil = no token budgets).
 	TokenBudgets TokenBudgetChecker
+	// Aliases looks up multi-step aliases (catalog.Repository); optional. When
+	// set, a requested name that is an alias is routed through its steps, and
+	// plain names are resolved without the resolver's own alias step.
+	Aliases AliasSource
+}
+
+// AliasSource returns an org alias with its steps, or nil if name is not one.
+type AliasSource interface {
+	Alias(ctx context.Context, orgID, name string) (*catalog.Alias, error)
+}
+
+// modelResolver is implemented by *catalog.CatalogResolver: Resolve without
+// the alias step.
+type modelResolver interface {
+	ResolveModel(ctx context.Context, orgID, requested string) ([]catalog.Entry, error)
 }
 
 // TokenBudgetChecker returns a service token's policy: its budget position
@@ -89,6 +104,7 @@ type InferenceHandler struct {
 	decrypt  func(*keys.ProviderKey) (string, error)
 	pricing  Pricer
 	budgets  TokenBudgetChecker
+	aliases  AliasSource
 }
 
 // NewInferenceHandler wires the handler. The executor's per-attempt timeout
@@ -110,6 +126,7 @@ func NewInferenceHandler(cfg InferenceConfig) *InferenceHandler {
 		resolver: cfg.Resolver, priority: cfg.Priority, keys: cfg.Keys,
 		exec: cfg.Executor, streamEx: cfg.Executor.WithAttemptTimeout(0),
 		recorder: cfg.Recorder, firstB: fb, decrypt: dec, pricing: cfg.Pricing, budgets: cfg.TokenBudgets,
+		aliases: cfg.Aliases,
 	}
 }
 
@@ -138,6 +155,7 @@ type chatRequest struct {
 	Tools          []providers.Tool `json:"tools"`
 	ToolChoice     any              `json:"tool_choice"`
 	ResponseFormat any              `json:"response_format"`
+	Functions      json.RawMessage  `json:"functions"` // legacy OpenAI field; only read for capability needs
 	Seed           *int             `json:"seed"`
 	User           string           `json:"user"`
 }
@@ -270,6 +288,9 @@ type reqState struct {
 	id, orgID, tokenID, requested, canonical string
 	stream                                   bool
 	start                                    time.Time
+	alias                                    string // requested alias ("" = plain model)
+	aliasStep                                int    // index of the alias step that served (-1 = none)
+	maxAttempts                              int    // attempt limit override (0 = executor default)
 }
 
 func (h *InferenceHandler) setBaseHeaders(w http.ResponseWriter, rs *reqState, attempts int) {
@@ -278,15 +299,44 @@ func (h *InferenceHandler) setBaseHeaders(w http.ResponseWriter, rs *reqState, a
 		w.Header().Set("X-Router0-Canonical-Model", rs.canonical)
 	}
 	w.Header().Set("X-Router0-Attempts", strconv.Itoa(attempts))
+	if rs.alias != "" {
+		w.Header().Set("X-Router0-Alias", rs.alias)
+		if rs.aliasStep >= 0 {
+			w.Header().Set("X-Router0-Alias-Step", strconv.Itoa(rs.aliasStep))
+		}
+	}
 }
 
-func toMetaAttempts(in []routing.AttemptRecord) []metadata.Attempt {
+// adoptWinner records the serving candidate's alias step and canonical model.
+func (rs *reqState) adoptWinner(c *routing.Candidate) {
+	if rs.alias == "" || c == nil {
+		return
+	}
+	rs.aliasStep = c.Step
+	if c.Canonical != "" {
+		rs.canonical = c.Canonical
+	}
+}
+
+// executor returns base with the request's attempt limit applied.
+func (rs *reqState) executor(base *routing.Executor) *routing.Executor {
+	if rs.maxAttempts > 0 {
+		return base.WithMaxAttempts(rs.maxAttempts)
+	}
+	return base
+}
+
+func toMetaAttempts(in []routing.AttemptRecord, alias bool) []metadata.Attempt {
 	out := make([]metadata.Attempt, len(in))
 	for i, a := range in {
 		out[i] = metadata.Attempt{
 			Order: a.Order, Provider: a.Provider, Model: a.ProviderModelID, KeyID: a.KeyID, KeyLabel: a.KeyLabel,
 			Outcome: a.Outcome, ErrorClass: a.Class, SkipReason: a.SkipReason, ProviderErrorCode: a.Code,
 			HTTPStatus: a.HTTP, RetryAfterS: retryAfterSeconds(a.RetryAfter), LatencyMs: a.LatencyMs,
+		}
+		if alias {
+			st := a.Step
+			out[i].AliasStep = &st
 		}
 	}
 	return out
@@ -303,11 +353,16 @@ func retryAfterSeconds(d time.Duration) int {
 	return s
 }
 
-// trailJSON renders attempts per api.md (never provider bodies).
-func trailJSON(attempts []routing.AttemptRecord) []map[string]any {
+// trailJSON renders attempts per api.md (never provider bodies). Alias
+// requests also show each attempt's alias step.
+func trailJSON(attempts []routing.AttemptRecord, alias bool) []map[string]any {
 	out := make([]map[string]any, 0, len(attempts))
 	for _, a := range attempts {
 		m := map[string]any{"provider": a.Provider, "key": a.KeyLabel, "outcome": a.Outcome}
+		if alias {
+			m["alias_step"] = a.Step
+			m["model"] = a.Canonical
+		}
 		if a.Class != "" {
 			m["class"] = a.Class
 		}
@@ -348,15 +403,20 @@ func (h *InferenceHandler) finish(rs *reqState, o outcome) {
 		metrics.SpendUSDTotal.WithLabelValues(provider).Add(o.cost)
 	}
 	metrics.RequestDuration.WithLabelValues(provider, strconv.FormatBool(rs.stream)).Observe(lat.Seconds())
-	h.recorder.Record(metadata.Request{
+	req := metadata.Request{
 		RequestID: rs.id, OrgID: rs.orgID, TokenID: rs.tokenID, CanonicalModel: rs.canonical,
 		Provider: provider, Model: o.providerModel, KeyID: o.keyID, KeyLabel: o.keyLabel,
 		InputTokens: o.in, OutputTokens: o.out, LatencyMs: lat.Milliseconds(), CostUSD: o.cost,
 		Status: o.status, HTTPStatus: o.httpStatus, ErrorCode: o.errorCode, Stream: rs.stream,
-		Attempts: toMetaAttempts(o.attempts),
-	})
+		Attempts: toMetaAttempts(o.attempts, rs.alias != ""), Alias: rs.alias,
+	}
+	if rs.alias != "" && rs.aliasStep >= 0 {
+		st := rs.aliasStep
+		req.AliasStep = &st
+	}
+	h.recorder.Record(req)
 	slog.Info("request_completed", "request_id", rs.id, "org_id", rs.orgID, "token_id", rs.tokenID,
-		"canonical_model", rs.canonical, "provider", provider, "provider_model_id", o.providerModel,
+		"canonical_model", rs.canonical, "alias", rs.alias, "alias_step", rs.aliasStep, "provider", provider, "provider_model_id", o.providerModel,
 		"key_label", o.keyLabel, "attempts", len(o.attempts), "status", o.status, "error_code", o.errorCode,
 		"latency_ms", lat.Milliseconds(), "input_tokens", o.in, "output_tokens", o.out)
 }
@@ -372,7 +432,7 @@ func (h *InferenceHandler) failEarly(w http.ResponseWriter, rs *reqState, status
 // ChatCompletions handles POST /v1/chat/completions.
 func (h *InferenceHandler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	rs := &reqState{id: "r0-" + strings.ReplaceAll(uuid.NewString(), "-", ""), start: time.Now()}
+	rs := &reqState{id: "r0-" + strings.ReplaceAll(uuid.NewString(), "-", ""), start: time.Now(), aliasStep: -1}
 	w.Header().Set("X-Router0-Request-Id", rs.id)
 
 	p, ok := auth.PrincipalFromCtx(ctx)
@@ -432,7 +492,20 @@ func (h *InferenceHandler) ChatCompletions(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	entries, err := h.resolver.Resolve(ctx, rs.orgID, cr.Model)
+	if h.aliases != nil {
+		alias, err := h.aliases.Alias(ctx, rs.orgID, cr.Model)
+		if err != nil {
+			slog.Error("alias lookup failed", "request_id", rs.id, "error", err.Error())
+			h.failEarly(w, rs, http.StatusServiceUnavailable, "upstream_error", "router_unavailable", "Routing is temporarily unavailable", "")
+			return
+		}
+		if alias != nil {
+			h.serveAlias(w, r, rs, &cr, base, alias, policy, override)
+			return
+		}
+	}
+
+	entries, err := h.resolveModel(ctx, rs.orgID, cr.Model)
 	if err != nil {
 		slog.Error("catalog resolve failed", "request_id", rs.id, "error", err.Error())
 		h.failEarly(w, rs, http.StatusServiceUnavailable, "upstream_error", "router_unavailable", "Routing is temporarily unavailable", "")
@@ -515,7 +588,7 @@ func (h *InferenceHandler) failFinal(w http.ResponseWriter, rs *reqState, res ro
 		w.Header().Set("Retry-After", strconv.Itoa(ge.RetryAfterSeconds))
 	}
 	writeOpenAIError(w, ge.HTTP, ge.Type, ge.Code, ge.Message, ge.Param,
-		map[string]any{"request_id": rs.id, "attempts": trailJSON(res.Attempts)})
+		map[string]any{"request_id": rs.id, "attempts": trailJSON(res.Attempts, rs.alias != "")})
 	h.finish(rs, outcome{status: "error", httpStatus: ge.HTTP, errorCode: ge.Code, attempts: res.Attempts})
 }
 
@@ -530,7 +603,7 @@ func setWinnerHeaders(w http.ResponseWriter, c *routing.Candidate, lat time.Dura
 
 func (h *InferenceHandler) serveBlocking(w http.ResponseWriter, r *http.Request, rs *reqState, base *providers.ChatRequest,
 	plan []routing.Candidate, secret func(routing.Candidate) (string, error)) {
-	ex := h.exec.ForRequest(rs.orgID, rs.requested, secret)
+	ex := rs.executor(h.exec).ForRequest(rs.orgID, rs.requested, secret)
 	var resp *providers.ChatResponse
 	res := ex.Run(r.Context(), plan, func(ctx context.Context, c routing.Candidate, apiKey string) error {
 		prov, err := providers.Get(c.Provider)
@@ -551,6 +624,7 @@ func (h *InferenceHandler) serveBlocking(w http.ResponseWriter, r *http.Request,
 		h.failFinal(w, rs, res)
 		return
 	}
+	rs.adoptWinner(res.Winner)
 	lat := time.Since(rs.start)
 	h.setBaseHeaders(w, rs, len(res.Attempts))
 	setWinnerHeaders(w, res.Winner, lat)
@@ -601,7 +675,7 @@ type committedStream struct {
 func (h *InferenceHandler) serveStream(w http.ResponseWriter, r *http.Request, rs *reqState, base *providers.ChatRequest,
 	plan []routing.Candidate, secret func(routing.Candidate) (string, error), clientWantsUsage bool) {
 	ctx := r.Context()
-	ex := h.streamEx.ForRequest(rs.orgID, rs.requested, secret)
+	ex := rs.executor(h.streamEx).ForRequest(rs.orgID, rs.requested, secret)
 	var cs *committedStream
 	defer func() {
 		if cs != nil {
@@ -658,6 +732,7 @@ func (h *InferenceHandler) serveStream(w http.ResponseWriter, r *http.Request, r
 
 	// Commit: from here on there is no failover.
 	win := res.Winner
+	rs.adoptWinner(win)
 	h.setBaseHeaders(w, rs, len(res.Attempts))
 	setWinnerHeaders(w, win, time.Since(rs.start))
 	w.Header().Set("Content-Type", "text/event-stream")

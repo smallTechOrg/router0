@@ -113,7 +113,20 @@ Anthropic gets native `image` blocks (base64 source with its `media_type`, or a 
 
 **Catalog.** `/v1/models` lists chat models only. Image, audio, embedding and other models are discovered and kept (dashboard **Catalog** page, kind filter; `GET /api/catalog?kind=image`), but a chat request for one returns `404 model_not_found`. "Refresh now" (`POST /api/catalog/refresh`) re-lists every provider. A model a provider added after the last refresh is found on demand at request time (60 s per-model debounce).
 
-**Aliases.** `POST /api/aliases {"alias":"smart","canonical_model":"claude-sonnet-5-5"}` (owner/admin; `GET` for any member, `DELETE /api/aliases/smart`). `model="smart"` then works and the response `model` is the canonical name. An alias that equals an existing model is rejected with `422 alias_shadows_model`; a duplicate with `409 alias_conflict`.
+**Aliases.** An alias is a name your services send as `model`; router0 routes it through ordered **steps**, each a model on one provider (or on any provider, in your routing order), and fails over from step to step. Manage them on the dashboard's **Aliases** page or with the API (owner/admin; `GET` for any member):
+
+```bash
+curl -X POST $ROUTER/api/aliases -H "Authorization: Bearer $JWT" -d '{
+  "alias": "smart", "description": "support chat", "capabilities": ["chat", "tools"], "strategy": "ordered",
+  "steps": [{"provider": "meshapi", "model": "claude-haiku-5-5"},
+            {"provider": "anthropic", "model": "claude-haiku-4-5"},
+            {"provider": null, "model": "llama-3.3-70b"}]}'
+```
+
+- `strategy`: `ordered` (steps in order), `round_robin` (each request starts at the next step), or `weighted` (`weight` per step; the first step is drawn by weight, weight 0 = fallback only).
+- `capabilities` (`chat`, `vision`, `tools`, `json`; `embedding` reserved): a request that needs one the alias does not declare (an image, `tools`, JSON mode) gets `400 capability_not_supported`. Steps whose model is known to lack a needed capability are skipped; a step whose model lacks a declared one cannot be saved, and unknown support is saved with a warning.
+- Responses carry `X-Router0-Alias` and `X-Router0-Alias-Step` (0-based index of the step that served it); the response `model` is that step's model, and the request log records both.
+- `PUT /api/aliases/smart` replaces the definition, `DELETE /api/aliases/smart` removes it, and `GET /api/catalog/providers` lists each provider's models with their capability flags. The old body `{"alias":"smart","canonical_model":"claude-sonnet-5-5"}` still creates a one-step alias. A name that equals an existing model is rejected with `422 alias_shadows_model`; a duplicate with `409 alias_conflict`.
 
 **Mock keys** (Phase 2 mocks): Anthropic `mock-ok-anth`, `mock-credits-*` (400 "credit balance is too low" -> router0 402), `mock-529-*` (overloaded -> failover); Mesh keys may carry the prefix, e.g. `rsk_mock-429-15-a`. Select a scripted tool conversation by adding `[scenario:single]`, `[scenario:parallel]` or `[scenario:chain]` to the user message together with a `tools` list. `curl -X POST localhost:9902/_models -d '["acme/new-model-x"]'` changes a mock's model list (on-demand discovery demo).
 
@@ -125,7 +138,7 @@ Anthropic gets native `image` blocks (base64 source with its `media_type`, or a 
 
 **Service-token budgets.** `PATCH /api/tokens/{id} {"monthly_budget_usd": 25}` (Tokens page "Set monthly budget") caps what one calling app can spend per UTC month, whatever keys serve it. Over the cap, its requests get `402 token_budget_exceeded` before any provider is called; other tokens are unaffected. The counter is reconciled from the request log like key spend.
 
-**Model allowlists per token.** `PATCH /api/tokens/{id} {"allowed_models": ["llama-3.3-70b", "fast"]}` (Tokens page, "Models" column) limits a token to those models or aliases; anything else gets `403 model_not_allowed`, and `/v1/models` shows only the allowed ones. `null` allows every model again.
+**Model allowlists per token.** `PATCH /api/tokens/{id} {"allowed_models": ["llama-3.3-70b", "fast"]}` (Tokens page, "Models" column) limits a token to those models or aliases (an alias is allowed when its name is listed, or every one of its step models is); anything else gets `403 model_not_allowed`, and `/v1/models` shows only the allowed ones. `null` allows every model again.
 
 **Reset state.** `POST /api/keys/{id}/reset-state` (the keys page "Reset state" button) deletes a key's cooldown and out-of-credits rows, so the next request tries it again. It does not lift a budget; raise or remove the budget instead.
 

@@ -93,6 +93,22 @@ func (e *Executor) WithAttemptTimeout(d time.Duration) *Executor {
 	return &c
 }
 
+// MaxAttempts is the configured attempt limit.
+func (e *Executor) MaxAttempts() int { return e.cfg.MaxAttempts }
+
+// WithMaxAttempts returns a copy with a different attempt limit, capped at
+// HardMaxAttempts (alias plans with several steps raise it).
+func (e *Executor) WithMaxAttempts(n int) *Executor {
+	c := *e
+	if n > HardMaxAttempts {
+		n = HardMaxAttempts
+	}
+	if n > 0 {
+		c.cfg.MaxAttempts = n
+	}
+	return &c
+}
+
 // Run tries plan candidates in order until one succeeds, the plan is exhausted,
 // MaxAttempts candidates were attempted, or ctx ends.
 func (e *Executor) Run(ctx context.Context, plan []Candidate, fn AttemptFunc) Result {

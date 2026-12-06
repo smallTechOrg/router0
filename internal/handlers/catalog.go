@@ -80,28 +80,55 @@ func (h *CatalogHandler) ListModels(w http.ResponseWriter, r *http.Request) {
 	for i := range data {
 		data[i].Router0["providers"] = provs[data[i].ID]
 	}
-	// Aliases whose target is currently servable; the real model wins on a name clash.
+	// Aliases with at least one currently servable step; the real model wins
+	// on a name clash. alias_of is the first servable step's model.
+	stepModels := map[string][]string{}
 	for _, a := range aliases {
-		ti, ok := idx[a.CanonicalModel]
-		if !ok {
+		if _, clash := idx[a.Alias]; clash || a.EmbeddingOnly() {
 			continue
 		}
-		if _, clash := idx[a.Alias]; clash {
+		target := ""
+		steps := []map[string]any{}
+		var models []string
+		for _, st := range a.Steps {
+			models = append(models, st.Model)
+			var prov any
+			if st.Provider != "" {
+				prov = st.Provider
+			}
+			steps = append(steps, map[string]any{"provider": prov, "model": st.Model, "weight": st.Weight})
+			if target != "" {
+				continue
+			}
+			for _, pm := range provs[st.Model] {
+				if st.Provider == "" || pm.Provider == st.Provider {
+					target = st.Model
+					break
+				}
+			}
+		}
+		if target == "" {
 			continue
 		}
+		stepModels[a.Alias] = models
 		data = append(data, item{ID: a.Alias, Object: "model", Created: a.CreatedAt.Unix(), OwnedBy: "router0",
-			Router0: map[string]any{"kind": catalog.KindChat, "alias_of": data[ti].ID}})
+			Router0: map[string]any{"kind": catalog.KindChat, "alias_of": target,
+				"alias": map[string]any{"strategy": a.Strategy, "capabilities": a.Capabilities, "steps": steps}}})
 	}
 	if h.allows != nil {
 		allow := h.allows(r)
 		kept := data[:0]
 		for _, it := range data {
-			target, _ := it.Router0["alias_of"].(string)
-			if target == "" {
-				target = it.ID
+			// A model is listed when a request for this id would be allowed: an
+			// alias when its name, or every one of its step models, is allowed.
+			ok := allow(it.ID, it.ID)
+			if models, isAlias := stepModels[it.ID]; isAlias && !ok {
+				ok = len(models) > 0
+				for _, m := range models {
+					ok = ok && allow(m, m)
+				}
 			}
-			// A model is listed when a request for this id would be allowed.
-			if allow(target, it.ID) {
+			if ok {
 				kept = append(kept, it)
 			}
 		}

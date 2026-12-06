@@ -436,7 +436,7 @@ func TestSetModelAlias(t *testing.T) {
 	must(t, e.pool, `INSERT INTO org_model_catalog (org_id, canonical_model, provider, provider_model_id) VALUES ($1,'llama-3.3-70b','groq','llama-3.3-70b-versatile')`, e.org)
 
 	sc := e.ok(admin, "set_model_alias", map[string]any{"alias": "Fast", "model": "llama-3.3-70b-versatile"})
-	if sc["changed"] != "Added alias 'fast' -> llama-3.3-70b." || sc["url"] != dash+pageModels {
+	if sc["changed"] != "Added alias 'fast' -> llama-3.3-70b." || sc["url"] != dash+pageAliases {
 		t.Fatalf("add: %v", sc)
 	}
 	sc = e.ok(admin, "set_model_alias", map[string]any{"alias": "fast", "model": "gpt-4o"})

@@ -86,6 +86,10 @@ func (p *OpenRouterProvider) ListModels(ctx context.Context, apiKey string) ([]M
 			TopProvider struct {
 				MaxCompletionTokens int `json:"max_completion_tokens"`
 			} `json:"top_provider"`
+			Architecture struct {
+				InputModalities []string `json:"input_modalities"`
+			} `json:"architecture"`
+			SupportedParameters []string `json:"supported_parameters"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(b, &result); err != nil {
@@ -108,6 +112,7 @@ func (p *OpenRouterProvider) ListModels(ctx context.Context, apiKey string) ([]M
 			OutputCostPerMTok: parseMillionPrice(m.Pricing.Completion),
 			ParameterCountB:   paramB,
 			Architecture:      arch,
+			Caps:              capsFromLists(m.Architecture.InputModalities, m.SupportedParameters),
 			Extra:             map[string]any{},
 		})
 	}

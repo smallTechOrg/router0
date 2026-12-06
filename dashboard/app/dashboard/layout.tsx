@@ -10,6 +10,7 @@ const navItems = [
   { label: 'Routing', href: '/dashboard/routing' },
   { label: 'Requests', href: '/dashboard/requests' },
   { label: 'Catalog', href: '/dashboard/catalog' },
+  { label: 'Aliases', href: '/dashboard/aliases' },
   { label: 'Costs', href: '/dashboard/costs' },
 ];
 

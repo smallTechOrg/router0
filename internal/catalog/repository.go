@@ -9,7 +9,30 @@ import (
 )
 
 // Entry is one (canonical model -> provider model) mapping returned by the Resolver.
-type Entry struct{ Canonical, Provider, ProviderModelID, Kind string }
+type Entry struct {
+	Canonical, Provider, ProviderModelID, Kind string
+	Caps                                       Caps // the catalog row's capability flags
+}
+
+// Caps are a catalog row's tri-state capability flags: nil = unknown.
+type Caps struct {
+	Vision, Tools, JSON *bool
+}
+
+// Get returns the flag for a capability name (vision, tools, json); chat and
+// any other name are always "yes" for a chat row.
+func (c Caps) Get(capability string) *bool {
+	switch capability {
+	case CapVision:
+		return c.Vision
+	case CapTools:
+		return c.Tools
+	case CapJSON:
+		return c.JSON
+	}
+	t := true
+	return &t
+}
 
 // Model is a discovered model ready to be stored.
 type Model struct {
@@ -18,6 +41,7 @@ type Model struct {
 	ContextWindow     int
 	InputCostPerMTok  float64
 	OutputCostPerMTok float64
+	Caps              Caps
 }
 
 // Row is a stored catalog row.
@@ -29,6 +53,7 @@ type Row struct {
 	Source          string
 	Available       bool
 	LastSeenAt      time.Time
+	Caps            Caps
 }
 
 // Refresh is a row of org_catalog_refreshes.
@@ -75,17 +100,22 @@ func (r *Repository) ApplyListing(ctx context.Context, orgID, provider, source s
 		}
 		batch.Queue(`
 INSERT INTO org_model_catalog
-  (org_id, canonical_model, provider, provider_model_id, kind, source, context_window, input_cost_per_mtok, output_cost_per_mtok)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+  (org_id, canonical_model, provider, provider_model_id, kind, source, context_window, input_cost_per_mtok, output_cost_per_mtok,
+   supports_vision, supports_tools, supports_json)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 ON CONFLICT (org_id, provider, provider_model_id) DO UPDATE SET
   canonical_model = EXCLUDED.canonical_model,
   kind = EXCLUDED.kind,
+  supports_vision = EXCLUDED.supports_vision,
+  supports_tools = EXCLUDED.supports_tools,
+  supports_json = EXCLUDED.supports_json,
   context_window = COALESCE(EXCLUDED.context_window, org_model_catalog.context_window),
   input_cost_per_mtok = COALESCE(EXCLUDED.input_cost_per_mtok, org_model_catalog.input_cost_per_mtok),
   output_cost_per_mtok = COALESCE(EXCLUDED.output_cost_per_mtok, org_model_catalog.output_cost_per_mtok),
   is_available = true,
   last_seen_at = NOW()`,
-			orgID, Canonicalize(provider, m.ProviderModelID), provider, m.ProviderModelID, kind, source, ctxWin, in, out)
+			orgID, Canonicalize(provider, m.ProviderModelID), provider, m.ProviderModelID, kind, source, ctxWin, in, out,
+			m.Caps.Vision, m.Caps.Tools, m.Caps.JSON)
 	}
 	if len(models) > 0 {
 		br := tx.SendBatch(ctx, batch)
@@ -133,13 +163,16 @@ func (r *Repository) MarkUnavailable(ctx context.Context, orgID, provider, provi
 	return err
 }
 
+const rowCols = `canonical_model, provider, provider_model_id, kind, source, is_available, last_seen_at,
+       supports_vision, supports_tools, supports_json`
+
 const activeKeyClause = ` AND EXISTS (SELECT 1 FROM provider_keys k WHERE k.org_id=c.org_id AND k.provider=c.provider AND k.status='active')`
 
 // Lookup returns available rows for a canonical model and kind, restricted to
 // providers with at least one active key, ordered by provider then model id.
 func (r *Repository) Lookup(ctx context.Context, orgID, canonical, kind string) ([]Row, error) {
 	return r.query(ctx, `
-SELECT canonical_model, provider, provider_model_id, kind, source, is_available, last_seen_at
+SELECT `+rowCols+`
 FROM org_model_catalog c
 WHERE org_id=$1 AND canonical_model=$2 AND is_available AND kind=$3`+activeKeyClause+`
 ORDER BY provider, provider_model_id`, orgID, canonical, kind)
@@ -150,7 +183,7 @@ ORDER BY provider, provider_model_id`, orgID, canonical, kind)
 // key. q filters canonical names by case-insensitive substring.
 func (r *Repository) List(ctx context.Context, orgID, q, kind string, availableOnly bool) ([]Row, error) {
 	sql := `
-SELECT canonical_model, provider, provider_model_id, kind, source, is_available, last_seen_at
+SELECT ` + rowCols + `
 FROM org_model_catalog c
 WHERE org_id=$1 AND ($2='' OR position(lower($2) in canonical_model) > 0) AND ($3='' OR kind=$3)`
 	if availableOnly {
@@ -169,7 +202,8 @@ func (r *Repository) query(ctx context.Context, sql string, args ...any) ([]Row,
 	var out []Row
 	for rows.Next() {
 		var x Row
-		if err := rows.Scan(&x.Canonical, &x.Provider, &x.ProviderModelID, &x.Kind, &x.Source, &x.Available, &x.LastSeenAt); err != nil {
+		if err := rows.Scan(&x.Canonical, &x.Provider, &x.ProviderModelID, &x.Kind, &x.Source, &x.Available, &x.LastSeenAt,
+			&x.Caps.Vision, &x.Caps.Tools, &x.Caps.JSON); err != nil {
 			return nil, err
 		}
 		out = append(out, x)

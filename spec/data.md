@@ -13,7 +13,7 @@ orgs (1) ──< org_model_catalog      (canonical_model → provider + provider
 orgs (1) ──< org_catalog_refreshes
 provider_keys (1) ──< provider_key_state (cooldowns; Phase 1)
 orgs (1) ──< request_metadata (1) ──< request_attempts   [joined on zer0_request_id]
-orgs (1) ──< org_model_aliases      (Phase 2)
+orgs (1) ──< org_model_aliases      (Phase 2) (1) ──< org_model_alias_steps (SMA-129)
 provider_keys (1) ──< provider_key_balances, provider_key_spend (Phase 3)
 users (1) ──< invites [created_by]; invites.org_id → orgs (optional)
 ```
@@ -239,6 +239,42 @@ ALTER TABLE org_model_catalog ADD CONSTRAINT org_model_catalog_kind_check
 ```
 
 The down migration deletes rows whose kind is not `chat`/`embedding` and restores the original constraint. Existing rows are unchanged (they are `chat` or `embedding`); the next refresh re-classifies and fills in the new kinds. Gemini keeps provider id `google` and Mesh API uses the new provider id `meshapi` (plain text column, no migration needed; see provider-adapters.md).
+
+## Multi-step alias routing (SMA-129)
+
+### 000027_alias_routing
+
+```sql
+ALTER TABLE org_model_catalog
+  ADD COLUMN supports_vision BOOLEAN,   -- NULL = unknown; from the provider listing on each refresh
+  ADD COLUMN supports_tools  BOOLEAN,
+  ADD COLUMN supports_json   BOOLEAN;
+
+ALTER TABLE org_model_aliases
+  ADD COLUMN description  TEXT NOT NULL DEFAULT '',
+  ADD COLUMN capabilities TEXT[] NOT NULL DEFAULT '{chat}',   -- CHECK ⊆ {chat,vision,tools,json,embedding}
+  ADD COLUMN strategy     TEXT NOT NULL DEFAULT 'ordered',    -- validated against the routing strategy registry, no CHECK
+  ADD COLUMN updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW();
+-- canonical_model stays and always equals the first step's model.
+
+CREATE TABLE org_model_alias_steps (
+  org_id   UUID NOT NULL,
+  alias    TEXT NOT NULL,
+  position INT  NOT NULL CHECK (position >= 0),   -- 0-based; what X-Router0-Alias-Step reports
+  provider TEXT,                                  -- NULL = any provider, in org provider order
+  model    TEXT NOT NULL,                         -- canonical model id
+  weight   INT  NOT NULL DEFAULT 1 CHECK (weight >= 0),
+  PRIMARY KEY (org_id, alias, position),
+  FOREIGN KEY (org_id, alias) REFERENCES org_model_aliases (org_id, alias) ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+ALTER TABLE request_metadata ADD COLUMN alias TEXT, ADD COLUMN alias_step SMALLINT;   -- NULL for plain models
+ALTER TABLE request_attempts ADD COLUMN alias_step SMALLINT;
+```
+
+Backfill: every existing alias gets one step `(position 0, provider NULL, model = canonical_model, weight 1)`, `strategy = 'ordered'`, and capabilities `chat` plus each of `vision`, `tools`, `json` that its model is not known to lack (no available chat row says `false`). At migration time no row has flags, so that is all four, which keeps every request that works through an alias today working (model-catalog.md › Aliases). Writes replace an alias's steps in one transaction (delete, then insert in order).
+
+The down migration drops the steps table, the new alias, catalog and request-log columns; each alias keeps its `canonical_model` (= its first step), so it is a single-target alias again.
 
 ## Phase 3 Migrations
 

@@ -27,6 +27,8 @@ type fakeProv struct {
 	methods map[string][]string
 	// declared: model id -> Extra["kind"] (a provider that states each model's type itself, e.g. Mesh model_type)
 	declared map[string]string
+	// caps: model id -> capability flags the listing declares
+	caps map[string]providers.ModelCaps
 }
 
 func (f *fakeProv) Name() string { return f.name }
@@ -47,7 +49,7 @@ func (f *fakeProv) ListModels(ctx context.Context, apiKey string) ([]providers.M
 	defer f.mu.Unlock()
 	var out []providers.ModelInfo
 	for _, id := range f.models {
-		mi := providers.ModelInfo{ID: id, ContextWindow: 8192}
+		mi := providers.ModelInfo{ID: id, ContextWindow: 8192, Caps: f.caps[id]}
 		if m, ok := f.methods[id]; ok {
 			mi.Extra = map[string]any{"methods": m}
 		}

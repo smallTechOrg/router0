@@ -52,11 +52,20 @@ An ordered list of providers that have keys, with ▲ ▼ buttons and Save (`PUT
 
 ### Requests (`/dashboard/requests`) — Phase 1
 
-Table (newest first, 50 per page, "Load older" uses `before`): time, token, canonical model, provider, key label, status (badge with HTTP code and `error_code`), latency, tokens in/out, attempts. Clicking a row expands the failover trail as a horizontal chain: `groq/groq-a ✕ rate_limit 429 (95 ms) → groq/groq-b ✓ (717 ms)`. Skipped candidates show `⤼ skipped: rate_limited 9s`. Filters: status, model, token. An auto-refresh toggle (10 s).
+Table (newest first, 50 per page, "Load older" uses `before`): time, token, canonical model, provider, key label, status (badge with HTTP code and `error_code`), latency, tokens in/out, attempts. Clicking a row expands the failover trail as a horizontal chain: `groq/groq-a ✕ rate_limit 429 (95 ms) → groq/groq-b ✓ (717 ms)`. Skipped candidates show `⤼ skipped: rate_limited 9s`. Filters: status, model, alias (SMA-129), token. An auto-refresh toggle (10 s). (SMA-129) An **Alias** column shows the requested alias and the step that served it (`chain · step 1`); trail entries of an alias request are prefixed with their step (`#0 meshapi/mesh-a ✕ …`).
 
 ### Catalog (`/dashboard/catalog`) — Phase 2
 
-Search box (`?q=`) and a **kind filter** (`all | chat | image | audio | embedding | other`, default `chat`; calls `GET /api/catalog?kind=`). A table of canonical model → provider chips (`groq · llama-3.3-70b-versatile`, `meshapi · mistral/mistral-7b-instruct-v0`), with unavailable ones struck through, plus kind and last seen. Non-chat kinds are shown for visibility only and carry a note "not served by router0". A "Refresh now" button (`POST /api/catalog/refresh`) shows the per-provider refresh status and time. Aliases section: list, add (alias → canonical, with autocomplete from the catalog), delete.
+Search box (`?q=`) and a **kind filter** (`all | chat | image | audio | embedding | other`, default `chat`; calls `GET /api/catalog?kind=`). A table of canonical model → provider chips (`groq · llama-3.3-70b-versatile`, `meshapi · mistral/mistral-7b-instruct-v0`), with unavailable ones struck through, plus kind and last seen. Non-chat kinds are shown for visibility only and carry a note "not served by router0". A "Refresh now" button (`POST /api/catalog/refresh`) shows the per-provider refresh status and time. Aliases section (SMA-129): a read-only summary (name → steps, strategy) with a "Manage aliases" link to the Aliases page.
+
+### Aliases (`/dashboard/aliases`) — SMA-129
+
+Sidebar entry after Catalog. Read-only for members (no New / Edit / Delete controls).
+
+- **List** (`GET /api/aliases`): name and description, strategy, capability chips, number of steps and a step summary (`meshapi: claude-haiku-5-5 → any: claude-haiku-4-5`, with weights for weighted), last update.
+- **Create / edit form** (owner/admin; `POST /api/aliases`, `PUT /api/aliases/{alias}`): name (fixed when editing), description, capability checkboxes (chat, vision, tools, json, embedding marked reserved; chat comes back when neither chat nor embedding is ticked), strategy select with a one-line explanation, and step rows numbered from 0 (as the header): provider dropdown ("Any provider" plus providers with active keys, from `GET /api/catalog/providers`), model dropdown filtered by the provider and by the declared capabilities (models known to lack one are hidden; unknown support is marked in the option), weight input only for weighted, ↑ / ↓ reorder, Remove, Add step (max 10). Inline notes per step: red when the model lacks a declared capability (save will be refused), amber when support is unknown.
+- **Warnings** returned by a save are shown in an amber box until dismissed.
+- **Delete** asks inline (Delete? Callers get 404 · Delete · Cancel), no browser dialog.
 
 ### Costs (`/dashboard/costs`) — existing, org-scoped; P3 adds per-key month-to-date spend vs budget bars.
 
@@ -75,4 +84,5 @@ Tailwind, the existing dark neutral palette and `StatusBadge` component. All wri
 - [ ] Manual: Routing page reorder + Save → the next request tries the new first provider.
 - [ ] Manual: after a failover request, Requests shows attempts = 2 and the expanded trail names both keys with outcome and class.
 - [ ] Manual: a `member` user sees no Create / Revoke / Add / Remove / Save controls.
+- [ ] (SMA-129) Aliases page: create a 3-step ordered alias (Mesh, Anthropic, any), the list shows 3 steps and the summary; switching to weighted shows weight inputs; a member sees the list without controls; Delete asks inline; the Requests page shows the alias and serving step.
 - [ ] (P2) Catalog page: kind filter `image`/`audio` lists the Gemini image/TTS/music mock models and the default `chat` view does not; "Refresh now" updates the per-provider status; it lists `llama-3.3-70b` with both providers; adding alias `fast` shows it in the list and in `/v1/models`.

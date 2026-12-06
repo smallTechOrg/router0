@@ -182,7 +182,7 @@ export interface CatalogRefresh {
 export interface CatalogResponse {
   models: CatalogModel[];
   refreshes: CatalogRefresh[];
-  aliases: { alias: string; canonical_model: string; created_at: string }[];
+  aliases: Alias[];
 }
 
 export interface TrailStep {
@@ -194,6 +194,8 @@ export interface TrailStep {
   http_status?: number;
   latency_ms?: number;
   retry_after_s?: number;
+  /** Alias step the attempt came from (alias requests only). */
+  alias_step?: number;
 }
 
 export interface RequestLog {
@@ -213,6 +215,9 @@ export interface RequestLog {
   output_tokens: number | null;
   estimated_cost_usd: number | null;
   attempt_count: number;
+  /** Requested alias (null for a plain model) and the step that served it. */
+  alias?: string | null;
+  alias_step?: number | null;
   trail: TrailStep[] | null;
 }
 
@@ -221,6 +226,7 @@ export interface RequestsQuery {
   before?: string;
   status?: 'success' | 'error' | '';
   model?: string;
+  alias?: string;
   token_id?: string;
 }
 export interface RequestsResponse { requests: RequestLog[]; next_before?: string | null }
@@ -291,7 +297,50 @@ export const putPriority = (token: string, body: PriorityUpdate) =>
 // ---------- Catalog and aliases ----------
 
 export type CatalogKind = 'chat' | 'image' | 'audio' | 'embedding' | 'other';
-export interface Alias { alias: string; canonical_model: string; created_at: string }
+
+export type AliasCapability = 'chat' | 'vision' | 'tools' | 'json' | 'embedding';
+export type AliasStrategy = 'ordered' | 'round_robin' | 'weighted' | string;
+export interface AliasStep {
+  /** null = any provider, in the org's provider order. */
+  provider: string | null;
+  /** Canonical model id. */
+  model: string;
+  /** Used by the weighted strategy; 0 = fallback only. */
+  weight: number;
+}
+export interface Alias {
+  alias: string;
+  description: string;
+  capabilities: AliasCapability[];
+  strategy: AliasStrategy;
+  steps: AliasStep[];
+  /** First step's model (compatibility). */
+  canonical_model: string;
+  created_at: string;
+  updated_at: string;
+  /** Returned by create/update: capability support that is unknown, providers skipped for a capability. */
+  warnings?: string[];
+}
+export interface AliasInput {
+  alias?: string;
+  description: string;
+  capabilities: AliasCapability[];
+  strategy: AliasStrategy;
+  steps: AliasStep[];
+}
+/** true / false / null (unknown) per capability. */
+export type CapabilityFlags = Partial<Record<'vision' | 'tools' | 'json', boolean | null>>;
+export interface ProviderModelOption {
+  model: string;
+  provider_model_id: string;
+  available: boolean;
+  capabilities: CapabilityFlags;
+}
+export interface ProviderModelsResponse {
+  providers: { provider: string; models: ProviderModelOption[] }[];
+  strategies: string[];
+  capabilities: AliasCapability[];
+}
 
 export const getCatalog = (token: string, opts: { q?: string; kind?: CatalogKind | '' } = {}) =>
   request<CatalogResponse>('/api/catalog', { token, query: { q: opts.q, kind: opts.kind } });
@@ -303,8 +352,14 @@ export const refreshCatalog = (token: string, provider?: string) =>
   });
 
 export const listAliases = (token: string) => request<{ aliases: Alias[] }>('/api/aliases', { token });
-export const createAlias = (token: string, body: { alias: string; canonical_model: string }) =>
-  request<Alias | undefined>('/api/aliases', { method: 'POST', token, body });
+export const getAlias = (token: string, alias: string) =>
+  request<Alias>(`/api/aliases/${encodeURIComponent(alias)}`, { token });
+export const createAlias = (token: string, body: AliasInput & { alias: string }) =>
+  request<Alias>('/api/aliases', { method: 'POST', token, body });
+export const updateAlias = (token: string, alias: string, body: AliasInput) =>
+  request<Alias>(`/api/aliases/${encodeURIComponent(alias)}`, { method: 'PUT', token, body });
+export const getProviderModels = (token: string) =>
+  request<ProviderModelsResponse>('/api/catalog/providers', { token });
 export const deleteAlias = (token: string, alias: string) =>
   request<void>(`/api/aliases/${encodeURIComponent(alias)}`, { method: 'DELETE', token });
 

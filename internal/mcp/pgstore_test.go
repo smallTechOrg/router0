@@ -290,3 +290,46 @@ func must(t *testing.T, p *pgxpool.Pool, sql string, args ...any) {
 		t.Fatal(err)
 	}
 }
+
+func TestPGStoreModelsShowAliasSteps(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	testdb.Migrate(t, dsn)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	o := seedOrg(t, pool, "groq")
+	must(t, pool, `INSERT INTO org_model_catalog (org_id, canonical_model, provider, provider_model_id) VALUES ($1,'llama-3.3-70b','groq','llama-3.3-70b-versatile')`, o.org)
+	repo := catalog.NewRepository(pool)
+	if _, err := repo.SaveAlias(ctx, o.org, catalog.AliasSpec{Alias: "chain", Strategy: "round_robin", Capabilities: []string{"chat"},
+		Steps: []catalog.AliasStep{{Provider: "meshapi", Model: "claude-haiku-4-5", Weight: 1}, {Model: "llama-3.3-70b", Weight: 2}}}, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.SaveAlias(ctx, o.org, catalog.AliasSpec{Alias: "dead", Steps: []catalog.AliasStep{{Model: "nothing-serves-this", Weight: 1}}}, "", true); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := NewPGStore(pool, repo, keys.NewRepository(pool)).Models(ctx, o.org, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chain *ModelInfo
+	for i := range ms {
+		switch ms[i].ID {
+		case "chain":
+			chain = &ms[i]
+		case "dead":
+			t.Fatalf("alias without a servable step listed: %+v", ms[i])
+		}
+	}
+	if chain == nil || chain.AliasOf != "llama-3.3-70b" || chain.Strategy != "round_robin" || len(chain.Steps) != 2 ||
+		chain.Steps[0] != (AliasStepInfo{Provider: "meshapi", Model: "claude-haiku-4-5", Weight: 1}) ||
+		chain.Steps[1] != (AliasStepInfo{Provider: "any", Model: "llama-3.3-70b", Weight: 2}) ||
+		len(chain.Providers) != 1 || chain.Providers[0] != "groq" {
+		t.Fatalf("chain: %+v", chain)
+	}
+}

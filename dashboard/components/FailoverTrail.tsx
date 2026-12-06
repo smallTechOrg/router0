@@ -20,6 +20,7 @@ export default function FailoverTrail({ trail }: { trail: TrailStep[] | null | u
               s.outcome === 'skipped' && 'border-neutral-600 bg-neutral-800 text-neutral-400',
             )}
           >
+            {s.alias_step != null && <span className="text-neutral-500">#{s.alias_step} </span>}
             {s.provider}/{s.key_label}{' '}
             {s.outcome === 'success' && <span aria-label="success">✓</span>}
             {s.outcome === 'error' && (
