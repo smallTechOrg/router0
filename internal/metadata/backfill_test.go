@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestBackfillRepricesUnpricedRowsOnce(t *testing.T) {
@@ -54,7 +55,25 @@ func TestBackfillRepricesUnpricedRowsOnce(t *testing.T) {
 	}
 	name := "test-" + org
 	t.Cleanup(func() { _, _ = db.Exec(ctx, `DELETE FROM cost_backfills WHERE name LIKE $1`, "%"+org) })
-	sum, err := backfill(ctx, db, name, true, cat, now, org)
+	// Production runs with a one-connection pool (DB_MAX_CONNS=1): the backfill
+	// must not need a second connection while its transaction is open.
+	cfg := db.Config().Copy()
+	cfg.MaxConns = 1
+	one, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer one.Close()
+	catDB := func(c context.Context, o, provider, model string) (float64, float64, bool) {
+		var n int // the catalog lookup goes through the same single-connection pool
+		if err := one.QueryRow(c, `SELECT 1`).Scan(&n); err != nil {
+			t.Errorf("catalog lookup: %v", err)
+		}
+		return cat(c, o, provider, model)
+	}
+	bctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	sum, err := backfill(bctx, one, name, true, catDB, now, org)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -114,18 +114,6 @@ func Backfill(ctx context.Context, db *pgxpool.Pool, name string, always bool, c
 func backfill(ctx context.Context, db *pgxpool.Pool, name string, always bool, catalogPrice CatalogPrice, now time.Time, orgID string) (*BackfillSummary, error) {
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	sum := &BackfillSummary{Name: name, Month: month.Format("2006-01"), Unpriced: []RepricedGroup{}, Groups: []RepricedGroup{}}
-	tx, err := db.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
-	// Same lock as the spend reconcile: no live spend write interleaves.
-	if _, err := tx.Exec(ctx, spendLockSQL); err != nil {
-		return nil, err
-	}
-	if sum.Before, err = orgTotals(ctx, tx, month, orgID); err != nil {
-		return nil, err
-	}
 	type group struct {
 		org, provider, model string
 		rows, nullRows       int64
@@ -134,7 +122,11 @@ func backfill(ctx context.Context, db *pgxpool.Pool, name string, always bool, c
 		price                pricing.Price
 		src                  pricing.Source
 	}
-	rows, err := tx.Query(ctx, `
+	// Find and price the groups BEFORE opening the transaction: the catalog
+	// lookup uses the pool, and production runs with one connection
+	// (DB_MAX_CONNS=1), which the transaction would hold. The UPDATEs below
+	// re-check the target condition, so rows changed in between are safe.
+	rows, err := db.Query(ctx, `
 SELECT org_id::text, provider, model, COUNT(*), COUNT(*) FILTER (WHERE cost_source IS NULL),
        MAX(created_at), COALESCE(SUM(estimated_cost_usd), 0)::float8
   FROM request_metadata WHERE `+backfillTarget+` AND ($1 = '' OR org_id::text = $1)
@@ -177,6 +169,19 @@ SELECT org_id::text, provider, model, COUNT(*), COUNT(*) FILTER (WHERE cost_sour
 	groups = todo
 	if len(groups) == 0 && !always {
 		return nil, nil // nothing to re-price; no record
+	}
+
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
+	// Same lock as the spend reconcile: no live spend write interleaves.
+	if _, err := tx.Exec(ctx, spendLockSQL); err != nil {
+		return nil, err
+	}
+	if sum.Before, err = orgTotals(ctx, tx, month, orgID); err != nil {
+		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO cost_backfills (name) VALUES ($1)
 		ON CONFLICT (name) DO UPDATE SET started_at = NOW(), status = 'running'`, name); err != nil {
