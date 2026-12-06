@@ -98,7 +98,7 @@ A field the listing omits stays unknown. Alias validation and request-time step 
 An alias is an org-level name, free to choose and shareable across services. It holds:
 
 - `description` (≤ 500 characters);
-- `capabilities`: a set of `chat`, `vision`, `tools`, `json`, `embedding`. `chat` is implied unless the alias is embedding-only (declares `embedding` without `chat`). `embedding` is reserved: stored, but chat requests to an embedding-only alias are refused (`/v1/embeddings` is a separate task);
+- `capabilities`: a set of `chat`, `vision`, `tools`, `json`, `embedding`. An alias is either a **chat alias** (`chat` is always added) or an **embedding alias** (exactly `["embedding"]`, served by `POST /v1/embeddings`; SMA-160): `embedding` combined with any other capability is `invalid_capabilities`. Chat requests to an embedding alias and embeddings requests to a chat alias get `400 capability_not_supported`. Steps must be models of the alias's kind (chat or embedding), and an embedding step's provider must have an embeddings adapter. (An alias stored before SMA-160 with both `chat` and `embedding` is a chat alias.);
 - `strategy`: `ordered` (default), `round_robin` or `weighted`, validated against the routing strategy registry (no database constraint, so a new strategy needs no migration);
 - `steps`: 1–10 ordered `{provider (null = any provider, in org order), model (canonical id), weight (int ≥ 0, used by weighted)}`. A step (P, M) means "call M on P with P's keys".
 
@@ -144,7 +144,7 @@ Assumed: name-pattern classification is good enough because no provider's listin
 
 ### `/v1/models`
 
-Lists distinct available **chat** canonical models (plus aliases in P2) with providers, as in api.md. Ordered alphabetically. Image, audio, embedding, and other kinds are never listed here; `GET /api/catalog` returns them (filterable by `kind`) for the dashboard.
+Lists distinct available **chat** canonical models and (SMA-160) **embedding** models on providers with an embeddings adapter (plus aliases in P2) with providers and `router0.kind`, as in api.md; `?kind=` narrows to one. Ordered alphabetically. Image, audio and other kinds are never listed here; `GET /api/catalog` returns them (filterable by `kind`) for the dashboard.
 
 ## Success Criteria
 

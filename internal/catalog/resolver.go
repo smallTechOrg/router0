@@ -28,7 +28,7 @@ func (r *CatalogResolver) Resolve(ctx context.Context, orgID, requested string) 
 	return r.ResolveKind(ctx, orgID, requested, KindChat)
 }
 
-// ResolveKind is Resolve for an explicit kind (inference uses "chat"). An
+// ResolveKind is Resolve for an explicit kind ("chat" or "embedding"). An
 // alias resolves to its first step's model (canonical_model).
 func (r *CatalogResolver) ResolveKind(ctx context.Context, orgID, requested, kind string) ([]Entry, error) {
 	exact := strings.ToLower(strings.TrimSpace(requested))
@@ -48,7 +48,19 @@ func (r *CatalogResolver) ResolveKind(ctx context.Context, orgID, requested, kin
 // (canonical or provider-specific). The inference handler looks aliases up
 // itself (multi-step aliases) and resolves each step's model with this.
 func (r *CatalogResolver) ResolveModel(ctx context.Context, orgID, requested string) ([]Entry, error) {
-	return r.resolveCanonical(ctx, orgID, Canonicalize("", requested), strings.ToLower(strings.TrimSpace(requested)), KindChat)
+	return r.ResolveModelKind(ctx, orgID, requested, KindChat)
+}
+
+// ResolveModelKind is ResolveModel for an explicit kind (/v1/embeddings
+// resolves embedding models).
+func (r *CatalogResolver) ResolveModelKind(ctx context.Context, orgID, requested, kind string) ([]Entry, error) {
+	return r.resolveCanonical(ctx, orgID, Canonicalize("", requested), strings.ToLower(strings.TrimSpace(requested)), kind)
+}
+
+// OtherKind reports whether requested names an available model of a kind
+// other than kind (for a clearer not-found message).
+func (r *CatalogResolver) OtherKind(ctx context.Context, orgID, requested, kind string) (bool, error) {
+	return r.repo.HasOtherKind(ctx, orgID, Canonicalize("", requested), kind)
 }
 
 func (r *CatalogResolver) resolveCanonical(ctx context.Context, orgID, canonical, exact, kind string) ([]Entry, error) {

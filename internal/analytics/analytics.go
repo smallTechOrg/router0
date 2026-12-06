@@ -30,6 +30,7 @@ type Filter struct {
 	Model     string // canonical model
 	Provider  string // serving provider (attempt provider for attempt queries)
 	Alias     string // requested alias
+	Kind      string // request kind: chat | embedding
 }
 
 // ErrBadGroup is returned for an unknown group_by.
@@ -65,6 +66,9 @@ func (f Filter) where() (string, []any) {
 	if f.Alias != "" {
 		add("rm.alias = $N", strings.ToLower(strings.TrimSpace(f.Alias)))
 	}
+	if f.Kind != "" {
+		add("rm.kind = $N", f.Kind)
+	}
 	return " WHERE " + strings.Join(conds, " AND "), args
 }
 
@@ -78,6 +82,7 @@ var groupExpr = map[string]string{
 	"provider":       `rm.provider`,
 	"token":          `COALESCE(t.name, '(no token)')`,
 	"alias":          `COALESCE(rm.alias, '(no alias)')`,
+	"kind":           `rm.kind`,
 	"model_provider": `COALESCE(rm.canonical_model, rm.model) || ' @ ' || rm.provider`,
 }
 
@@ -155,8 +160,8 @@ func Totals(ctx context.Context, db Querier, f Filter) (Stats, error) {
 	return s, err
 }
 
-// Breakdown aggregates per group ("model", "provider", "token", "alias" or
-// "model_provider"), most expensive first, then most requests. limit <= 0 = all.
+// Breakdown aggregates per group ("model", "provider", "token", "alias",
+// "kind" or "model_provider"), most expensive first, then most requests. limit <= 0 = all.
 func Breakdown(ctx context.Context, db Querier, f Filter, group string, limit int) ([]Stats, bool, error) {
 	expr, ok := groupExpr[group]
 	if !ok {

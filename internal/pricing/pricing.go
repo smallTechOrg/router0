@@ -186,6 +186,11 @@ var table = map[string][]Price{
 	"gpt-4.1-mini":  flat(0.40, 1.60),
 	"o3":            flat(2, 8),
 
+	// OpenAI embedding models (input tokens only; served through Mesh API).
+	"text-embedding-3-small": flat(0.02, 0),
+	"text-embedding-3-large": flat(0.13, 0),
+	"text-embedding-ada-002": flat(0.10, 0),
+
 	// Groq (provider model ids).
 	"groq:llama-3.3-70b-versatile":       flat(0.59, 0.79),
 	"groq:llama-3.3-70b-specdec":         flat(0.59, 0.99),

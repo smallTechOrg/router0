@@ -409,6 +409,7 @@ func buildWriteTools(wr Writer, ln links) []tool {
 			Description: "Add a model alias, or point an existing alias at another model. Apps can then call the alias (e.g. 'fast') as the model name and router0 " +
 				"sends the request to the target model. The target is a model name as in list_models (provider-specific ids are accepted) and must not be another alias; " +
 				"the alias must not equal a real model name. Use for 'make fast point to llama-3.3-70b', 'add an alias smart for claude-sonnet'. " +
+				"A target that is an embedding model makes an embedding alias (served by POST /v1/embeddings). " +
 				"Sets a single any-provider step; an alias with several steps is edited on the dashboard's Aliases page instead." + writeNote + " (Aliases page.)",
 			InputSchema: objReq(writeProps(map[string]any{
 				"alias": map[string]any{"type": "string", "description": "Alias name: 1-64 of a-z, 0-9, '.', '_', ':', '-', e.g. 'fast'."},

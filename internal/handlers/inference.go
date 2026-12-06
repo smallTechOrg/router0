@@ -77,9 +77,21 @@ type AliasSource interface {
 }
 
 // modelResolver is implemented by *catalog.CatalogResolver: Resolve without
-// the alias step.
+// the alias step, for a kind (chat or embedding).
 type modelResolver interface {
-	ResolveModel(ctx context.Context, orgID, requested string) ([]catalog.Entry, error)
+	ResolveModelKind(ctx context.Context, orgID, requested, kind string) ([]catalog.Entry, error)
+}
+
+// kindResolver is implemented by *catalog.CatalogResolver: Resolve (with the
+// resolver's own alias step) for a kind.
+type kindResolver interface {
+	ResolveKind(ctx context.Context, orgID, requested, kind string) ([]catalog.Entry, error)
+}
+
+// otherKindChecker is implemented by *catalog.CatalogResolver: whether a name
+// is a model of another kind (for a clearer model_not_found message).
+type otherKindChecker interface {
+	OtherKind(ctx context.Context, orgID, requested, kind string) (bool, error)
 }
 
 // TokenBudgetChecker returns a service token's policy: its budget position
@@ -293,6 +305,7 @@ type reqState struct {
 	aliasStep                                int           // index of the alias step that served (-1 = none)
 	maxAttempts                              int           // attempt limit override (0 = executor default)
 	ttft                                     time.Duration // streamed: request start to first upstream chunk (0 = n/a)
+	kind                                     string        // catalog.KindChat (default) | catalog.KindEmbedding
 }
 
 func (h *InferenceHandler) setBaseHeaders(w http.ResponseWriter, rs *reqState, attempts int) {
@@ -307,6 +320,13 @@ func (h *InferenceHandler) setBaseHeaders(w http.ResponseWriter, rs *reqState, a
 			w.Header().Set("X-Router0-Alias-Step", strconv.Itoa(rs.aliasStep))
 		}
 	}
+}
+
+func (rs *reqState) kindOrChat() string {
+	if rs.kind == "" {
+		return catalog.KindChat
+	}
+	return rs.kind
 }
 
 // adoptWinner records the serving candidate's alias step and canonical model.
@@ -411,7 +431,7 @@ func (h *InferenceHandler) finish(rs *reqState, o outcome) {
 		Provider: provider, Model: o.providerModel, KeyID: o.keyID, KeyLabel: o.keyLabel,
 		InputTokens: o.in, OutputTokens: o.out, LatencyMs: lat.Milliseconds(), CostUSD: o.cost, CostSource: string(o.costSource),
 		Status: o.status, HTTPStatus: o.httpStatus, ErrorCode: o.errorCode, Stream: rs.stream,
-		Attempts: toMetaAttempts(o.attempts, rs.alias != ""), Alias: rs.alias,
+		Attempts: toMetaAttempts(o.attempts, rs.alias != ""), Alias: rs.alias, Kind: rs.kind,
 	}
 	if rs.alias != "" && rs.aliasStep >= 0 {
 		st := rs.aliasStep
@@ -423,7 +443,7 @@ func (h *InferenceHandler) finish(rs *reqState, o outcome) {
 	}
 	h.recorder.Record(req)
 	slog.Info("request_completed", "request_id", rs.id, "org_id", rs.orgID, "token_id", rs.tokenID,
-		"canonical_model", rs.canonical, "alias", rs.alias, "alias_step", rs.aliasStep, "provider", provider, "provider_model_id", o.providerModel,
+		"kind", rs.kindOrChat(), "canonical_model", rs.canonical, "alias", rs.alias, "alias_step", rs.aliasStep, "provider", provider, "provider_model_id", o.providerModel,
 		"key_label", o.keyLabel, "attempts", len(o.attempts), "status", o.status, "error_code", o.errorCode,
 		"latency_ms", lat.Milliseconds(), "ttft_ms", rs.ttft.Milliseconds(), "input_tokens", o.in, "output_tokens", o.out,
 		"cost_usd", o.cost, "cost_source", string(o.costSource))
@@ -513,65 +533,9 @@ func (h *InferenceHandler) ChatCompletions(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	entries, err := h.resolveModel(ctx, rs.orgID, cr.Model)
-	if err != nil {
-		slog.Error("catalog resolve failed", "request_id", rs.id, "error", err.Error())
-		h.failEarly(w, rs, http.StatusServiceUnavailable, "upstream_error", "router_unavailable", "Routing is temporarily unavailable", "")
+	plan, secret, ok := h.modelPlan(ctx, w, rs, cr.Model, policy, override)
+	if !ok {
 		return
-	}
-	if len(entries) == 0 {
-		h.failEarly(w, rs, http.StatusNotFound, "invalid_request_error", "model_not_found",
-			fmt.Sprintf("The model '%s' is not available for this organization.", cr.Model), "model")
-		return
-	}
-	rs.canonical = entries[0].Canonical
-	if !policy.Allows(rs.canonical, cr.Model) {
-		h.failEarly(w, rs, http.StatusForbidden, "invalid_request_error", "model_not_allowed",
-			fmt.Sprintf("This service token may not use model %q. An org owner/admin can change its allowed models on the Tokens page.", cr.Model), "model")
-		return
-	}
-
-	order, err := h.priority.ProviderOrder(ctx, rs.orgID)
-	if err != nil {
-		slog.Error("provider order failed", "request_id", rs.id, "error", err.Error())
-		h.failEarly(w, rs, http.StatusServiceUnavailable, "upstream_error", "router_unavailable", "Routing is temporarily unavailable", "")
-		return
-	}
-	keysBy := map[string][]*keys.ProviderKey{}
-	keyByID := map[string]*keys.ProviderKey{}
-	for _, e := range entries {
-		prov := providers.CanonicalName(e.Provider)
-		if _, done := keysBy[prov]; done {
-			continue
-		}
-		ks, err := h.keys.ActiveByOrgProvider(ctx, rs.orgID, prov)
-		if err != nil {
-			slog.Error("load keys failed", "request_id", rs.id, "provider", prov, "error", err.Error())
-			h.failEarly(w, rs, http.StatusServiceUnavailable, "upstream_error", "router_unavailable", "Routing is temporarily unavailable", "")
-			return
-		}
-		keysBy[prov] = ks
-		for _, k := range ks {
-			keyByID[k.ID] = k
-		}
-	}
-
-	plan := routing.BuildPlan(entries, order, override, keysBy)
-	if len(plan) == 0 {
-		msg := fmt.Sprintf("No provider key in this organization serves the model '%s'.", cr.Model)
-		if len(override) > 0 {
-			msg = fmt.Sprintf("The model '%s' is not offered by providers in %s (%s)", cr.Model, providersHeader, strings.Join(override, ","))
-		}
-		h.failEarly(w, rs, http.StatusNotFound, "invalid_request_error", "model_not_found", msg, "model")
-		return
-	}
-
-	secret := func(c routing.Candidate) (string, error) {
-		k := keyByID[c.KeyID]
-		if k == nil {
-			return "", fmt.Errorf("key not loaded")
-		}
-		return h.decrypt(k)
 	}
 	if cr.Stream {
 		h.serveStream(w, r, rs, base, plan, secret, cr.StreamOptions != nil && cr.StreamOptions.IncludeUsage)

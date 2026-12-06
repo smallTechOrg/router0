@@ -123,7 +123,7 @@ CREATE TABLE org_model_catalog (
   canonical_model      TEXT NOT NULL,
   provider             TEXT NOT NULL,
   provider_model_id    TEXT NOT NULL,
-  kind                 TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat','embedding','image','audio','other')),  -- Phase 1 created it with ('chat','embedding'); P2 000020 widens it. Only 'chat' rows are served; others exist for the catalog page filter
+  kind                 TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat','embedding','image','audio','other')),  -- Phase 1 created it with ('chat','embedding'); P2 000020 widens it. 'chat' rows are served by /v1/chat/completions, 'embedding' rows (on providers with an embeddings adapter) by /v1/embeddings (SMA-160); others exist for the catalog page filter
   source               TEXT NOT NULL DEFAULT 'discovered' CHECK (source IN ('discovered','on_demand','manual')),
   context_window       INT,
   input_cost_per_mtok  NUMERIC(20,8),
@@ -297,6 +297,17 @@ CREATE TABLE cost_backfills (name TEXT PRIMARY KEY, started_at TIMESTAMPTZ, fini
 
 Down drops the columns, indexes and table; cleared catalog prices are not restored.
 
+## Embeddings (SMA-160)
+
+### 000029_request_kind
+
+```sql
+ALTER TABLE request_metadata
+  ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat','embedding'));
+```
+
+Which endpoint a request used. Existing rows are chat completions; the constant default makes the change metadata-only (no table rewrite, PostgreSQL 11+). Down drops the column. Embedding requests log `input_tokens` = the provider's `usage.prompt_tokens`, `output_tokens` = 0, `stream` = false, and are priced by input tokens like any request (Cost Estimation). Analytics, the request log API and the MCP usage tools filter (`kind`) and group (`group_by=kind`) by it.
+
 ### Request log schema (stable, export-ready)
 
 One row per inference request in `request_metadata`, one row per considered candidate (tried or skipped) in `request_attempts`, joined on `zer0_request_id` (+ `org_id`). Columns are only ever added; names and meanings below are stable for an export (BigQuery or other). Prompts, responses, provider error bodies and keys are never stored.
@@ -323,6 +334,7 @@ One row per inference request in `request_metadata`, one row per considered cand
 | `latency_ms` | int | end-to-end, request received to last byte |
 | `ttft_ms` | int | streamed requests: request received to the first upstream chunk (NULL when not streamed or nothing served) |
 | `stream` | boolean | streamed request |
+| `kind` | text | `chat` (`/v1/chat/completions`) \| `embedding` (`/v1/embeddings`); SMA-160, older rows `chat` |
 
 `request_attempts` (attempt level): `zer0_request_id`, `org_id`, `attempt_order`, `alias_step`, `provider`, `model` (provider model id), `provider_key_id`, `provider_key_label`, `outcome` (`success`/`error`/`skipped`), `error_class` (router0 class), `skip_reason`, `provider_error_code` (provider's structured code, ≤ 200 chars), `http_status`, `retry_after_s`, `latency_ms`, `created_at`.
 
@@ -397,6 +409,6 @@ The legacy pool-router rate-limit counters and pool state are dropped, not porte
 | `unknown` | no price anywhere: cost 0, shown as **unpriced** (dashboard, MCP `unpriced_requests`), never as $0 |
 | NULL | nothing to price (no tokens, e.g. a request that failed before any provider answered) |
 
-`estimated_cost_usd` (= `cost_usd`) = input × in-price + output × out-price per million. Cached-token discounts are not modelled (router0 does not record cached tokens), so estimates for heavily cached workloads are high. Budgets (`provider_key_spend`, `service_token_spend`) add successful requests' estimates. For streaming, adapters send `stream_options: {"include_usage": true}` so token counts come from the provider's final usage chunk.
+`estimated_cost_usd` (= `cost_usd`) = input × in-price + output × out-price per million (embedding requests have no output tokens; the table has OpenAI's `text-embedding-3-small` / `-3-large` / `ada-002` input prices). Cached-token discounts are not modelled (router0 does not record cached tokens), so estimates for heavily cached workloads are high. Budgets (`provider_key_spend`, `service_token_spend`) add successful requests' estimates. For streaming, adapters send `stream_options: {"include_usage": true}` so token counts come from the provider's final usage chunk.
 
 **Backfill.** `metadata.Backfill` (`internal/metadata/backfill.go`, version `2026-12-sma159`) re-prices rows with tokens whose `cost_source` is NULL (logged before 000028) or `unknown`: catalog price, else the table (the price in force at the group's latest request); with no price it keeps an old non-zero estimate (source `catalog`) or marks `unknown`. Provider-reported, catalog and table prices recorded since are never touched. The gateway runs it once at start-up, before serving, after a synchronous refresh of the catalogs whose listings carry prices (if a refresh fails it is skipped and retried at the next start), then rebuilds this month's spend counters. Each run is recorded in `cost_backfills` (before/after totals per org, all time and this month; every re-priced (org, provider, model) group; groups without a price; keys/tokens whose corrected month spend reached their budget) and logged (`cost backfill: …`). Hourly, stragglers (rows an older revision wrote during a rollout, unknown rows whose model has since gained a price) are re-priced the same way; a record is written only when something changed.

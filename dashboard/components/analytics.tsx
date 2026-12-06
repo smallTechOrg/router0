@@ -32,12 +32,13 @@ export interface FilterState {
   model: string;
   provider: string;
   alias: string;
+  kind: '' | 'chat' | 'embedding';
 }
 
-export const emptyFilter: FilterState = { range: '7d', from: '', to: '', token_id: '', model: '', provider: '', alias: '' };
+export const emptyFilter: FilterState = { range: '7d', from: '', to: '', token_id: '', model: '', provider: '', alias: '', kind: '' };
 
 export function toQuery(f: FilterState): AnalyticsQuery {
-  const q: AnalyticsQuery = { token_id: f.token_id, model: f.model, provider: f.provider, alias: f.alias };
+  const q: AnalyticsQuery = { token_id: f.token_id, model: f.model, provider: f.provider, alias: f.alias, kind: f.kind };
   if (f.range === 'custom' && f.from) {
     q.from = f.from;
     if (f.to) q.to = f.to;
@@ -47,7 +48,7 @@ export function toQuery(f: FilterState): AnalyticsQuery {
   return q;
 }
 
-/** The filter row: time range (24h, 7d, 30d, custom) plus agent, model, provider and alias. */
+/** The filter row: time range (24h, 7d, 30d, custom) plus agent, model, provider, alias and request kind. */
 export function FilterBar({
   value, onChange, options, hideToken,
 }: {
@@ -65,7 +66,7 @@ export function FilterBar({
       </select>
     </div>
   );
-  const filtered = !!(value.token_id || value.model || value.provider || value.alias);
+  const filtered = !!(value.token_id || value.model || value.provider || value.alias || value.kind);
   return (
     <div className="flex flex-wrap items-end gap-3 p-4">
       <div>
@@ -97,9 +98,10 @@ export function FilterBar({
       {sel('f-model', 'Model', value.model, keep(options?.models, value.model).map((m) => ({ value: m, label: m })), 'model')}
       {sel('f-provider', 'Provider', value.provider, keep(options?.providers, value.provider).map((m) => ({ value: m, label: m })), 'provider')}
       {sel('f-alias', 'Alias', value.alias, keep(options?.aliases, value.alias).map((m) => ({ value: m, label: m })), 'alias')}
+      {sel('f-kind', 'Request kind', value.kind, [{ value: 'chat', label: 'Chat' }, { value: 'embedding', label: 'Embeddings' }], 'kind')}
       {filtered && (
         <button type="button" className="pb-2.5 text-xs text-neutral-400 underline hover:text-white"
-          onClick={() => onChange({ ...value, token_id: hideToken ? value.token_id : '', model: '', provider: '', alias: '' })}>
+          onClick={() => onChange({ ...value, token_id: hideToken ? value.token_id : '', model: '', provider: '', alias: '', kind: '' })}>
           Clear filters
         </button>
       )}
@@ -242,6 +244,7 @@ export function RequestList({ rows, empty }: { rows: RequestLog[]; empty: string
             <span>{fmtTime(r.created_at)}</span>
             <span className="text-neutral-200">{r.token_name ?? '—'}</span>
             <span className="font-mono text-neutral-200">{r.canonical_model ?? '—'}</span>
+            {r.kind === 'embedding' && <span className="rounded bg-sky-900/60 px-1.5 py-0.5 text-sky-200">embeddings</span>}
             {r.alias && <span className="font-mono">alias {r.alias}{r.alias_step != null ? ` · step ${r.alias_step}` : ''}</span>}
             <span className={r.status === 'success' ? 'text-emerald-400' : 'text-red-400'}>
               {r.http_status ?? '—'}{r.error_code ? ` ${r.error_code}` : ''}

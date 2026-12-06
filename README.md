@@ -111,7 +111,7 @@ print(c.chat.completions.create(model="claude-sonnet-5-5", messages=msgs, tools=
 
 Anthropic gets native `image` blocks (base64 source with its `media_type`, or a URL source for `http(s)` URLs; JPEG, PNG, GIF and WebP only, max 5 MB per image). Gemini, Groq, OpenRouter, Mesh API, NVIDIA, Together and Baseten get the parts unchanged; a model that cannot take images answers `400 upstream_rejected_request` with the provider's message. Images are never silently dropped. Request bodies are capped at 20 MiB (`413 request_too_large`) and are never logged or stored. Text-only requests are unchanged.
 
-**Catalog.** `/v1/models` lists chat models only. Image, audio, embedding and other models are discovered and kept (dashboard **Catalog** page, kind filter; `GET /api/catalog?kind=image`), but a chat request for one returns `404 model_not_found`. "Refresh now" (`POST /api/catalog/refresh`) re-lists every provider. A model a provider added after the last refresh is found on demand at request time (60 s per-model debounce).
+**Catalog.** `/v1/models` lists chat models and embedding models (each with `router0.kind`, `chat` or `embedding`; `?kind=embedding` lists one kind). Image, audio and other models are discovered and kept (dashboard **Catalog** page, kind filter; `GET /api/catalog?kind=image`), but a request for one returns `404 model_not_found`. "Refresh now" (`POST /api/catalog/refresh`) re-lists every provider. A model a provider added after the last refresh is found on demand at request time (60 s per-model debounce).
 
 **Aliases.** An alias is a name your services send as `model`; router0 routes it through ordered **steps**, each a model on one provider (or on any provider, in your routing order), and fails over from step to step. Manage them on the dashboard's **Aliases** page or with the API (owner/admin; `GET` for any member):
 
@@ -124,9 +124,24 @@ curl -X POST $ROUTER/api/aliases -H "Authorization: Bearer $JWT" -d '{
 ```
 
 - `strategy`: `ordered` (steps in order), `round_robin` (each request starts at the next step), or `weighted` (`weight` per step; the first step is drawn by weight, weight 0 = fallback only).
-- `capabilities` (`chat`, `vision`, `tools`, `json`; `embedding` reserved): a request that needs one the alias does not declare (an image, `tools`, JSON mode) gets `400 capability_not_supported`. Steps whose model is known to lack a needed capability are skipped; a step whose model lacks a declared one cannot be saved, and unknown support is saved with a warning.
+- `capabilities` (`chat`, `vision`, `tools`, `json`, or only `embedding` for an embedding alias, see Embeddings): a request that needs one the alias does not declare (an image, `tools`, JSON mode) gets `400 capability_not_supported`. Steps whose model is known to lack a needed capability are skipped; a step whose model lacks a declared one cannot be saved, and unknown support is saved with a warning.
 - Responses carry `X-Router0-Alias` and `X-Router0-Alias-Step` (0-based index of the step that served it); the response `model` is that step's model, and the request log records both.
 - `PUT /api/aliases/smart` replaces the definition, `DELETE /api/aliases/smart` removes it, and `GET /api/catalog/providers` lists each provider's models with their capability flags. The old body `{"alias":"smart","canonical_model":"claude-sonnet-5-5"}` still creates a one-step alias. A name that equals an existing model is rejected with `422 alias_shadows_model`; a duplicate with `409 alias_conflict`.
+
+**Embeddings.** `POST /v1/embeddings` is OpenAI-compatible: `model` (an embedding model or an embedding alias), `input` (a string, an array of strings, an array of token ids or an array of token-id arrays; at most 2048), optional `dimensions`, `encoding_format` (`float` or `base64`) and `user`. It routes like chat: provider order, key order, failover, cooldowns, token budgets and model allowlists, `X-Router0-*` headers, one request-log row (`kind = embedding`, input tokens, cost and `cost_source`). Today only **Mesh API** serves embeddings (Anthropic has no embeddings API; other providers get an adapter when an org adds a key for them). Prefer the provider id (`openai/text-embedding-3-small`) as `model`: vectors are only comparable within one model.
+
+```bash
+curl -s $ROUTER/v1/embeddings -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
+  -d '{"model":"openai/text-embedding-3-small","input":["first text","second text"],"dimensions":256}'
+# {"object":"list","model":"text-embedding-3-small","data":[{"object":"embedding","index":0,"embedding":[…]},…],
+#  "usage":{"prompt_tokens":4,"total_tokens":4}}
+```
+
+```python
+c.embeddings.create(model="openai/text-embedding-3-small", input=["a", "b", "c"]).data[2].embedding
+```
+
+An **embedding alias** declares only the `embedding` capability and its steps are embedding models (dashboard Aliases page: type "Embeddings"): `{"alias":"vectors","capabilities":["embedding"],"steps":[{"provider":"meshapi","model":"text-embedding-3-small"}]}`. A chat request to an embedding alias, or an embeddings request to a chat alias, gets `400 capability_not_supported`; a chat model at `/v1/embeddings` (or an embedding model at chat) gets `404 model_not_found` saying which endpoint serves it. Analytics, the Requests page and the MCP usage tools filter and group by request kind (`kind=chat|embedding`, `group_by=kind`). Mock: the Mesh mock serves `/v1/embeddings` (`openai/text-embedding-3-small`, `mistral/mistral-embed`; any model id containing `fail-` answers 503).
 
 **Mock keys** (Phase 2 mocks): Anthropic `mock-ok-anth`, `mock-credits-*` (400 "credit balance is too low" -> router0 402), `mock-529-*` (overloaded -> failover); Mesh keys may carry the prefix, e.g. `rsk_mock-429-15-a`. Select a scripted tool conversation by adding `[scenario:single]`, `[scenario:parallel]` or `[scenario:chain]` to the user message together with a `tools` list. `curl -X POST localhost:9902/_models -d '["acme/new-model-x"]'` changes a mock's model list (on-demand discovery demo).
 
@@ -162,7 +177,8 @@ The request log schema (stable, for export) is in `spec/data.md` › Request log
 
 | HTTP | `error.code` | Meaning |
 |------|--------------|---------|
-| 400 | `invalid_json`, `missing_model`, `unsupported_content`, `invalid_image`, `invalid_provider_override` | rejected before routing |
+| 400 | `invalid_json`, `missing_model`, `unsupported_content`, `invalid_image`, `invalid_provider_override`, `invalid_parameter` (embeddings) | rejected before routing |
+| 400 | `capability_not_supported` | the alias does not declare what the request needs (or is an embedding alias at chat / a chat alias at embeddings) |
 | 413 | `request_too_large` | body over 20 MiB |
 | 400 | `upstream_rejected_request` | every provider rejected the request itself |
 | 401 | `invalid_api_key` | missing, unknown or revoked service token |
@@ -199,7 +215,7 @@ Integration tests (`internal/integration`) drive `server.New`, the same route ta
 
 ### MCP endpoint (for Zer0)
 
-The gateway (`router0-gateway`) serves `POST /mcp` (MCP, Streamable HTTP, JSON only) with tools `list_models`, `list_providers`, `get_credits` (balances, budgets and a run-out estimate per key), `get_usage` (spend by model, service-token name or provider; named periods or a custom `from`/`to` range), `get_usage_timeseries` (daily or hourly buckets) and `get_reliability` (errors by provider and type, failover counts, latency percentiles). It is disabled unless `ROUTER0_MCP_TOKEN` (bearer token, comma-separated list allowed, separate from `r0-sk-...` tokens) is set; `ROUTER0_MCP_ORG` (org UUID the token is bound to) is then required. Set the optional `ROUTER0_DASHBOARD_URL` (the dashboard's public base URL, e.g. `https://router0.example.com`) and every tool result carries `url`, an absolute link to the matching dashboard page; unset, results have no `url`. Zer0 admins also get write tools (no `readOnlyHint`, so Zer0 asks the person to confirm first): `create_service_token` (value shown once, only in a DM between the asker and Zer0), `revoke_service_token`, `set_monthly_budget` (token or provider key), `set_provider_priority`, `set_provider_key_status` (enable/disable a key) and `set_model_alias`. They reuse the dashboard API's repositories and each success is audit-logged (`mcp: audit write`: sub, tool, ids; never secrets). No provider key values are returned. Details in `spec/api.md`.
+The gateway (`router0-gateway`) serves `POST /mcp` (MCP, Streamable HTTP, JSON only) with tools `list_models` (chat and embedding models with their `kind`), `list_providers`, `get_credits` (balances, budgets and a run-out estimate per key), `get_usage` (spend by model, service-token name or provider; named periods or a custom `from`/`to` range), `get_usage_timeseries` (daily or hourly buckets) and `get_reliability` (errors by provider and type, failover counts, latency percentiles). It is disabled unless `ROUTER0_MCP_TOKEN` (bearer token, comma-separated list allowed, separate from `r0-sk-...` tokens) is set; `ROUTER0_MCP_ORG` (org UUID the token is bound to) is then required. Set the optional `ROUTER0_DASHBOARD_URL` (the dashboard's public base URL, e.g. `https://router0.example.com`) and every tool result carries `url`, an absolute link to the matching dashboard page; unset, results have no `url`. Zer0 admins also get write tools (no `readOnlyHint`, so Zer0 asks the person to confirm first): `create_service_token` (value shown once, only in a DM between the asker and Zer0), `revoke_service_token`, `set_monthly_budget` (token or provider key), `set_provider_priority`, `set_provider_key_status` (enable/disable a key) and `set_model_alias`. They reuse the dashboard API's repositories and each success is audit-logged (`mcp: audit write`: sub, tool, ids; never secrets). No provider key values are returned. Details in `spec/api.md`.
 
 ### Sign-in and identity via Zer0
 

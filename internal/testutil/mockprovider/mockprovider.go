@@ -58,7 +58,7 @@ const (
 // Call is one request the mock received.
 type Call struct {
 	Key    string
-	Path   string // "/chat/completions" or "/models"
+	Path   string // "/chat/completions", "/embeddings" or "/models"
 	Model  string // requested model (chat only)
 	Stream bool
 	Body   []byte // raw request body (chat only)
@@ -79,7 +79,8 @@ func DefaultModels(f Flavour) []string {
 	case OpenRouter:
 		return []string{"meta-llama/llama-3.3-70b-instruct", "meta-llama/llama-3.1-8b-instruct", "anthropic/claude-sonnet-5.5"}
 	case MeshAPI:
-		return []string{"mistral/mistral-7b-instruct-v0", "meta-llama/llama-3.3-70b-instruct", "anthropic/claude-sonnet-5.5", "openai/dall-e-3"}
+		return []string{"mistral/mistral-7b-instruct-v0", "meta-llama/llama-3.3-70b-instruct", "anthropic/claude-sonnet-5.5", "openai/dall-e-3",
+			"openai/text-embedding-3-small", "mistral/mistral-embed"}
 	case Anthropic:
 		return []string{"claude-sonnet-5-5", "claude-haiku-4-5", "claude-opus-4-5"}
 	case Gemini:
@@ -230,6 +231,8 @@ func (m *Mock) Handler() http.Handler {
 			m.anthropicMessages(w, r)
 		case strings.HasSuffix(p, "/chat/completions") && r.Method == http.MethodPost && m.flavour != Anthropic:
 			m.chat(w, r)
+		case strings.HasSuffix(p, "/embeddings") && r.Method == http.MethodPost && m.flavour != Anthropic:
+			m.embeddings(w, r)
 		case strings.HasSuffix(p, "/v1beta/models") && r.Method == http.MethodGet && m.flavour == Gemini:
 			m.geminiListModels(w, r)
 		case strings.HasSuffix(p, "/models") && r.Method == http.MethodGet && m.flavour == Anthropic:

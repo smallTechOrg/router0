@@ -96,7 +96,11 @@ func (h *AnalyticsHandler) filter(w http.ResponseWriter, r *http.Request) (analy
 	}
 	q := r.URL.Query()
 	f := analytics.Filter{OrgID: orgID, From: from, To: to, TokenID: q.Get("token_id"),
-		Model: q.Get("model"), Provider: q.Get("provider"), Alias: q.Get("alias")}
+		Model: q.Get("model"), Provider: q.Get("provider"), Alias: q.Get("alias"), Kind: q.Get("kind")}
+	if f.Kind != "" && f.Kind != "chat" && f.Kind != "embedding" {
+		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_parameter", "kind must be chat or embedding")
+		return analytics.Filter{}, "", false
+	}
 	if f.TokenID != "" && !isUUID(f.TokenID) {
 		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_parameter", "token_id must be a UUID")
 		return analytics.Filter{}, "", false
@@ -112,7 +116,7 @@ func (h *AnalyticsHandler) filter(w http.ResponseWriter, r *http.Request) (analy
 
 func filterEcho(f analytics.Filter) map[string]string {
 	m := map[string]string{}
-	for k, v := range map[string]string{"token_id": f.TokenID, "model": f.Model, "provider": f.Provider, "alias": f.Alias} {
+	for k, v := range map[string]string{"token_id": f.TokenID, "model": f.Model, "provider": f.Provider, "alias": f.Alias, "kind": f.Kind} {
 		if v != "" {
 			m[k] = v
 		}
@@ -122,7 +126,7 @@ func filterEcho(f analytics.Filter) map[string]string {
 
 // Overview handles GET /api/analytics: spend and tokens over time, month to
 // date, reliability, latency and the filter options, for one window and filter.
-// group_by (token | model | provider | alias, default model) splits the series.
+// group_by (token | model | provider | alias | kind, default model) splits the series.
 func (h *AnalyticsHandler) Overview(w http.ResponseWriter, r *http.Request) {
 	f, label, ok := h.filter(w, r)
 	if !ok {
@@ -132,8 +136,8 @@ func (h *AnalyticsHandler) Overview(w http.ResponseWriter, r *http.Request) {
 	if group == "" {
 		group = "model"
 	}
-	if group != "model" && group != "token" && group != "provider" && group != "alias" {
-		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_parameter", "group_by must be token, model, provider or alias")
+	if group != "model" && group != "token" && group != "provider" && group != "alias" && group != "kind" {
+		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_parameter", "group_by must be token, model, provider, alias or kind")
 		return
 	}
 	ctx := r.Context()
@@ -162,7 +166,7 @@ func (h *AnalyticsHandler) Overview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	breakdowns := map[string][]analytics.Stats{}
-	for _, g := range []string{"token", "model", "provider", "alias"} {
+	for _, g := range []string{"token", "model", "provider", "alias", "kind"} {
 		rows, _, err := analytics.Breakdown(ctx, h.db, f, g, 50)
 		if err != nil {
 			fail(err)
@@ -211,7 +215,7 @@ func (h *AnalyticsHandler) Overview(w http.ResponseWriter, r *http.Request) {
 
 // requests lists request-log rows of the analytics filter (with trails).
 func (h *AnalyticsHandler) requests(ctx context.Context, f analytics.Filter, rf requestFilter) ([]requestItem, error) {
-	rf.Model, rf.Alias, rf.Provider, rf.TokenID = f.Model, f.Alias, f.Provider, f.TokenID
+	rf.Model, rf.Alias, rf.Provider, rf.TokenID, rf.Kind = f.Model, f.Alias, f.Provider, f.TokenID, f.Kind
 	from, to := f.From, f.To
 	rf.Since, rf.Until = &from, &to
 	items, _, err := listRequests(ctx, h.db, f.OrgID, rf)

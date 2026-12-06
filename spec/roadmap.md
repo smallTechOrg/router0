@@ -6,7 +6,7 @@ Turn the existing Zer0 Router (Go 1.22 + Next.js 14 + Postgres + Redis) into **r
 
 **Already exists (Scaffold done, commit db85a19):** the Go binary with chi routes, JWT + invite auth, AES-GCM provider keys, six OpenAI-compatible adapters, a pool/scorer router that ignores the requested model, `request_metadata` + `request_attempts`, and a dashboard with login/keys/requests/costs/admin pages. `internal/integration/gateway_test.go` does not compile (`NewAdminHandler` arity) and is replaced in Phase 1.
 
-**Out of scope (all phases):** storing prompt/response content; smart/semantic/learned routing; billing or markup; email delivery (invites stay on-screen); OAuth/SSO; multi-org membership per user; audio/file inputs (image inputs arrive in Phase 6); fine-tuning/hosting; conversation storage; **embeddings API (`/v1/embeddings`; no provider consensus on a standard, and Claude has no embeddings API)**; image/TTS/music/transcription endpoints (such models are discovered only so they can be filtered out of `/v1/models`).
+**Out of scope (all phases):** storing prompt/response content; smart/semantic/learned routing; billing or markup; email delivery (invites stay on-screen); OAuth/SSO; multi-org membership per user; audio/file inputs (image inputs arrive in Phase 6); fine-tuning/hosting; conversation storage; image/TTS/music/transcription endpoints (such models are discovered only so they can be filtered out of `/v1/models`). The embeddings API (`/v1/embeddings`) was out of scope until Phase 9 (SMA-160).
 
 ### Common environment for every gate
 
@@ -313,6 +313,17 @@ Optional smoke: `TestSmokeOpenRouterBalance` (needs `TEST_OPENROUTER_KEY`): the 
 - **MCP:** filters on alias and token-name prefix, `yesterday`, `unpriced_requests`, `get_reliability` per-model failures and attempt details, new `get_latency` (api.md › MCP).
 - **Tests:** `internal/pricing/pricing_test.go`, `internal/providers/cost_test.go`, `internal/providers/meshapi_listing_test.go`, `internal/metadata/backfill_test.go`, `internal/analytics/analytics_db_test.go`, `internal/mcp/server_test.go` (the three example questions), `internal/integration/phase8_test.go` (catalog and table cost sources, TTFT, analytics API for a member, drilldown, org isolation).
 
+## Phase 9: Embeddings (SMA-160)
+
+**Goal:** services call `POST /v1/embeddings` (OpenAI-compatible) through router0 with the same routing, aliases, budgets, allowlists, logging and cost estimates as chat.
+
+- **Endpoint:** `internal/handlers/embeddings.go` (validation of `input`, `dimensions`, `encoding_format`; plain models resolve with kind `embedding`; embedding aliases through the shared alias planner; chat aliases refused with `400 capability_not_supported`, and embedding aliases at chat); the plain-model and alias planners shared with chat live in `internal/handlers/inference_alias.go` (api.md › `POST /v1/embeddings`).
+- **Providers:** the optional `providers.Embedder` interface and the OpenAI-compatible helper (`internal/providers/embeddings.go`); Mesh API implements it. Only providers with an adapter are planned, listed in `/v1/models` or accepted as embedding alias steps. Other providers are added only when an org holds a key for them (December 2026: production orgs use Mesh API and Anthropic, which has no embeddings API).
+- **Catalog / aliases:** an alias is chat or embedding (`embedding` excludes the chat capabilities); steps are checked against the alias's kind; alias names may not shadow embedding models; `/v1/models`, `GET /api/catalog/providers` and MCP `list_models` include embedding models and aliases with their kind (model-catalog.md › Aliases).
+- **Data:** migration `000029_request_kind` (`request_metadata.kind`); analytics, the request log API and MCP usage tools filter and group by kind (data.md › Embeddings).
+- **Dashboard:** the Aliases editor has a Chat / Embeddings type; Analytics and Requests filter by kind; Overview has an embeddings Quick start.
+- **Tests:** `internal/providers/embeddings_test.go`, `internal/handlers/embeddings_test.go`, `internal/mcp/pgstore_test.go` (`TestPGStoreModelsEmbeddings`), `internal/integration/phase9_test.go` (string/array/token inputs, dimensions, base64, validation, kind mismatches, log row and cost, analytics by kind, embedding alias failover, chat/embedding alias refusals, allowlists).
+
 ---
 
 ## Self-Review
@@ -323,6 +334,6 @@ Optional smoke: `TestSmokeOpenRouterBalance` (needs `TEST_OPENROUTER_KEY`): the 
 - [x] Phase 1 slices own disjoint paths: 1A migrations 14–19 · 1B `auth/ orgs/ tokens/ handlers/{auth,tokens,admin}.go` · 1C `catalog/ handlers/catalog.go` · 1D `keys/ handlers/{keys,priority}.go` · 1E `providers/ keystate/ cache/` · 1F `routing/ handlers/{inference,helpers}.go metadata/ metrics/ config/alerts.yaml` · 1G `handlers/pool.go` · 1H `dashboard/` · 1I `server/ cmd/router cmd/mockprovider testutil/ integration/ db/redis.go health/ models/ go.mod go.sum docker-compose.yml Makefile .env.example README.md`. No path appears twice.
 - [x] Phase 2 slices are disjoint: 2A migration 20 · 2B `providers/anthropic*` · 2C `providers/google*` · 2D `providers/meshapi*` + `providers/registry.go` · 2E `catalog/ handlers/{catalog,aliases}.go` · 2F `dashboard/` · 2G `server/ cmd/ testutil/ integration/phase2_test.go smoke_phase2_test.go Makefile .env.example README.md`.
 - [x] Phase 3 slices are disjoint: 3A migrations 21–22 · 3B `balance/`, `providers/openrouter_balance*.go` · 3C `keystate/ metadata/` · 3D `keys/ handlers/{keys,priority}.go dashboard/` · 3E wiring only (legacy code already gone in Phase 1). Slices are lettered A–E consecutively and no removed piece (embeddings) is referenced.
-- [x] Embeddings appear only as an out-of-scope item and as the `embedding` catalog kind that is filtered out of `/v1/models`.
+- [x] (Phases 1–8) Embeddings appear only as an out-of-scope item and as the `embedding` catalog kind that is filtered out of `/v1/models`. Phase 9 (SMA-160) adds `/v1/embeddings`.
 - [x] agent.md is complete: each AI pattern is evaluated with a decision, and the conclusion is deterministic routing with no LLM inside router0.
 - [x] No placeholders remain; every assumption is marked `Assumed:` inline.

@@ -48,7 +48,7 @@ export default function CatalogPage() {
   }
 
   const models = catalog.data?.models ?? [];
-  const notServed = kind !== 'chat';
+  const notServed = kind !== 'chat' && kind !== 'embedding';
 
   return (
     <div className="space-y-6">
@@ -95,7 +95,12 @@ export default function CatalogPage() {
         </div>
         {notServed && (
           <p className="border-b border-neutral-800 px-5 py-2.5 text-xs text-amber-300/90">
-            Models of kind other than chat are shown for visibility only and are not served by router0.
+            Only chat and embedding models are served by router0; other kinds are shown for visibility only.
+          </p>
+        )}
+        {kind === 'embedding' && (
+          <p className="border-b border-neutral-800 px-5 py-2.5 text-xs text-neutral-400">
+            Embedding models are served by POST /v1/embeddings on providers router0 has an embeddings adapter for (Mesh API).
           </p>
         )}
         {catalog.loading && !catalog.data ? (

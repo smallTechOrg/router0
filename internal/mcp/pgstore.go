@@ -27,7 +27,7 @@ func NewPGStore(pool *pgxpool.Pool, c *catalog.Repository, k *keys.Repository) *
 }
 
 func (s *PGStore) Models(ctx context.Context, orgID, q string) ([]ModelInfo, error) {
-	rows, err := s.catalog.List(ctx, orgID, q, catalog.KindChat, true)
+	rows, err := s.catalog.Servable(ctx, orgID, q, "")
 	if err != nil {
 		return nil, err
 	}
@@ -39,10 +39,13 @@ func (s *PGStore) Models(ctx context.Context, orgID, q string) ([]ModelInfo, err
 	var out []ModelInfo
 	for _, r := range rows {
 		i, ok := idx[r.Canonical]
-		if !ok {
+		if !ok { // chat rows come first: a name that is both is listed as chat
 			i = len(out)
 			idx[r.Canonical] = i
-			out = append(out, ModelInfo{ID: r.Canonical})
+			out = append(out, ModelInfo{ID: r.Canonical, Kind: r.Kind})
+		}
+		if out[i].Kind != r.Kind {
+			continue
 		}
 		dup := false
 		for _, p := range out[i].Providers {
@@ -54,32 +57,33 @@ func (s *PGStore) Models(ctx context.Context, orgID, q string) ([]ModelInfo, err
 	}
 	// Aliases with at least one servable step. q filters by alias name, so the
 	// catalog rows (filtered by q) cannot tell which steps are servable: load
-	// every available chat row once for that.
+	// every servable row once for that.
 	if len(aliases) == 0 {
 		return out, nil
 	}
-	all, err := s.catalog.List(ctx, orgID, "", catalog.KindChat, true)
+	all, err := s.catalog.Servable(ctx, orgID, "", "")
 	if err != nil {
 		return nil, err
 	}
-	provsOf := map[string][]string{}
+	provsOf := map[[2]string][]string{} // (kind, canonical) -> providers
 	for _, r := range all {
+		k := [2]string{r.Kind, r.Canonical}
 		dup := false
-		for _, p := range provsOf[r.Canonical] {
+		for _, p := range provsOf[k] {
 			dup = dup || p == r.Provider
 		}
 		if !dup {
-			provsOf[r.Canonical] = append(provsOf[r.Canonical], r.Provider)
+			provsOf[k] = append(provsOf[k], r.Provider)
 		}
 	}
 	for _, a := range aliases {
-		if _, clash := idx[a.Alias]; clash || a.EmbeddingOnly() {
+		if _, clash := idx[a.Alias]; clash {
 			continue
 		}
 		if q != "" && !strings.Contains(strings.ToLower(a.Alias), strings.ToLower(q)) {
 			continue
 		}
-		mi := ModelInfo{ID: a.Alias, Strategy: a.Strategy, Capabilities: a.Capabilities}
+		mi := ModelInfo{ID: a.Alias, Kind: a.Kind(), Strategy: a.Strategy, Capabilities: a.Capabilities}
 		seen := map[string]bool{}
 		for _, st := range a.Steps {
 			prov := st.Provider
@@ -87,7 +91,7 @@ func (s *PGStore) Models(ctx context.Context, orgID, q string) ([]ModelInfo, err
 				prov = "any"
 			}
 			mi.Steps = append(mi.Steps, AliasStepInfo{Provider: prov, Model: st.Model, Weight: st.Weight})
-			for _, p := range provsOf[st.Model] {
+			for _, p := range provsOf[[2]string{mi.Kind, st.Model}] {
 				if st.Provider != "" && p != st.Provider {
 					continue
 				}
@@ -138,7 +142,7 @@ func (s *PGStore) Keys(ctx context.Context, orgID string) ([]KeyInfo, error) {
 }
 
 func (s *PGStore) filter(orgID string, from, to time.Time, f UsageFilter) analytics.Filter {
-	return analytics.Filter{OrgID: orgID, From: from, To: to, TokenName: f.Token, Model: f.Model, Provider: f.Provider, Alias: f.Alias}
+	return analytics.Filter{OrgID: orgID, From: from, To: to, TokenName: f.Token, Model: f.Model, Provider: f.Provider, Alias: f.Alias, Kind: f.Kind}
 }
 
 func usageRow(st analytics.Stats) UsageRow {
@@ -146,10 +150,10 @@ func usageRow(st analytics.Stats) UsageRow {
 		EstimatedCostUSD: st.EstimatedCostUSD, UnpricedRequests: st.UnpricedRequests}
 }
 
-// Usage groups by "model", "token" (service-token name), "provider" or "alias"
+// Usage groups by "model", "token" (service-token name), "provider", "alias" or "kind"
 // with the dashboard's analytics query.
 func (s *PGStore) Usage(ctx context.Context, orgID string, from, to time.Time, groupBy string, f UsageFilter, limit int) (UsageResult, error) {
-	if groupBy != "model" && groupBy != "token" && groupBy != "provider" && groupBy != "alias" {
+	if groupBy != "model" && groupBy != "token" && groupBy != "provider" && groupBy != "alias" && groupBy != "kind" {
 		return UsageResult{}, userError("bad group_by")
 	}
 	flt := s.filter(orgID, from, to, f)

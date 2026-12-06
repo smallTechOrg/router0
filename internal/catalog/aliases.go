@@ -34,8 +34,9 @@ func aliasErr(code, format string, args ...any) *AliasError {
 	return &AliasError{Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
-// Capabilities an alias can declare. chat is implied unless the alias is
-// embedding-only; embedding is reserved (/v1/embeddings is not served yet).
+// Capabilities an alias can declare. chat is implied unless the alias is an
+// embedding alias. embedding (served by POST /v1/embeddings) excludes the chat
+// capabilities: an alias routes either chat completions or embeddings.
 const (
 	CapChat      = "chat"
 	CapVision    = "vision"
@@ -93,7 +94,17 @@ func (a *Alias) Declares(capability string) bool {
 	return capability == CapChat && !a.EmbeddingOnly()
 }
 
-// EmbeddingOnly reports whether the alias declares embedding but not chat.
+// Kind is the catalog kind the alias's steps route to: embedding for an
+// embedding alias, else chat.
+func (a *Alias) Kind() string {
+	if a.EmbeddingOnly() {
+		return KindEmbedding
+	}
+	return KindChat
+}
+
+// EmbeddingOnly reports whether the alias declares embedding but not chat
+// (an embedding alias; NormalizeCapabilities refuses mixing them).
 func (a *Alias) EmbeddingOnly() bool {
 	chat, emb := false, false
 	for _, c := range a.Capabilities {
@@ -118,8 +129,9 @@ var aliasNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._:-]{0,63}$`)
 func NormalizeAlias(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
 // NormalizeCapabilities validates and normalises a capability list: lowercased,
-// de-duplicated, in AllCapabilities order, chat added unless embedding-only
-// was asked for (embedding without chat). Unknown names are an error.
+// de-duplicated, in AllCapabilities order, chat added unless embedding was
+// asked for. embedding cannot be combined with chat, vision, tools or json.
+// Unknown names are an error.
 func NormalizeCapabilities(in []string) ([]string, error) {
 	have := map[string]bool{}
 	for _, c := range in {
@@ -133,7 +145,17 @@ func NormalizeCapabilities(in []string) ([]string, error) {
 		}
 		have[c] = true
 	}
-	if !have[CapEmbedding] {
+	if have[CapEmbedding] {
+		var mixed []string
+		for _, k := range AllCapabilities {
+			if have[k] && k != CapEmbedding {
+				mixed = append(mixed, k)
+			}
+		}
+		if len(mixed) > 0 {
+			return nil, aliasErr("invalid_capabilities", "embedding cannot be combined with %s: an alias serves either chat completions or embeddings", strings.Join(mixed, ", "))
+		}
+	} else {
 		have[CapChat] = true
 	}
 	out := []string{}
@@ -248,8 +270,8 @@ type StepCheck struct {
 
 // CheckSteps validates steps against the org's catalog and keys:
 // 1..MaxAliasSteps steps; each provider registered and holding an active key;
-// each model a chat model that provider (or, for an any-provider step, some
-// org provider) offers; no step pointing at another alias; no exact duplicate
+// each model a model of the alias's kind (chat, or embedding for an embedding
+// alias) that provider (or, for an any-provider step, some org provider) offers; no step pointing at another alias; no exact duplicate
 // step; weights >= 0; a step whose model is "no" for a declared capability is
 // rejected, "unknown" is accepted with a warning. caps must be normalised.
 func (r *Repository) CheckSteps(ctx context.Context, orgID string, caps []string, steps []AliasStep) (*StepCheck, error) {
@@ -267,6 +289,12 @@ func (r *Repository) CheckSteps(ctx context.Context, orgID string, caps []string
 	for _, p := range orgProvs {
 		hasKey[p] = true
 	}
+	kind := KindChat
+	for _, c := range caps {
+		if c == CapEmbedding {
+			kind = KindEmbedding
+		}
+	}
 	out := &StepCheck{}
 	seen := map[[2]string]int{}
 	for i, st := range steps {
@@ -278,6 +306,9 @@ func (r *Repository) CheckSteps(ctx context.Context, orgID string, caps []string
 			}
 			if !hasKey[prov] {
 				return nil, aliasErr("provider_not_configured", "steps[%d]: this organization has no active %s key", i, prov)
+			}
+			if kind == KindEmbedding && !providers.SupportsEmbeddings(prov) {
+				return nil, aliasErr("capability_not_supported", "steps[%d]: router0 cannot call %s for embeddings", i, prov)
 			}
 		}
 		raw := strings.TrimSpace(st.Model)
@@ -293,24 +324,31 @@ func (r *Repository) CheckSteps(ctx context.Context, orgID string, caps []string
 		} else if t != "" {
 			return nil, aliasErr("invalid_steps", "steps[%d]: %q is an alias; a step must name a model", i, raw)
 		}
-		rows, err := r.stepRows(ctx, orgID, model, prov)
+		rows, err := r.stepRows(ctx, orgID, model, prov, kind)
 		if err != nil {
 			return nil, err
 		}
 		if len(rows) == 0 && model != NormalizeAlias(raw) {
 			// The caller may have sent a provider-specific id that canonicalises
 			// differently without the provider hint (or a canonical name as is).
-			if alt, err := r.stepRows(ctx, orgID, NormalizeAlias(raw), prov); err != nil {
+			if alt, err := r.stepRows(ctx, orgID, NormalizeAlias(raw), prov, kind); err != nil {
 				return nil, err
 			} else if len(alt) > 0 {
 				model, rows = NormalizeAlias(raw), alt
 			}
 		}
+		if kind == KindEmbedding {
+			rows = embeddingCapable(rows)
+		}
 		if len(rows) == 0 {
-			if prov != "" {
-				return nil, aliasErr("model_not_offered", "steps[%d]: %s does not offer the chat model %q", i, prov, raw)
+			hint := ""
+			if other, err := r.HasOtherKind(ctx, orgID, model, kind); err == nil && other {
+				hint = fmt.Sprintf(" (%q is not %s model; an alias's steps must all be %s models)", raw, article(kind), kind)
 			}
-			return nil, aliasErr("model_not_offered", "steps[%d]: no provider with an active key in this organization offers the chat model %q", i, raw)
+			if prov != "" {
+				return nil, aliasErr("model_not_offered", "steps[%d]: %s does not offer the %s model %q%s", i, prov, kind, raw, hint)
+			}
+			return nil, aliasErr("model_not_offered", "steps[%d]: no provider with an active key in this organization offers the %s model %q%s", i, kind, raw, hint)
 		}
 		k := [2]string{prov, model}
 		if j, dup := seen[k]; dup {
@@ -355,6 +393,17 @@ func (r *Repository) CheckSteps(ctx context.Context, orgID string, caps []string
 	return out, nil
 }
 
+// embeddingCapable keeps the rows on providers router0 can call for embeddings.
+func embeddingCapable(rows []Row) []Row {
+	var out []Row
+	for _, r := range rows {
+		if providers.SupportsEmbeddings(r.Provider) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func stepLabel(prov, model string) string {
 	if prov == "" {
 		return model + " (any provider)"
@@ -362,24 +411,34 @@ func stepLabel(prov, model string) string {
 	return model + " on " + prov
 }
 
-// stepRows returns the chat-kind catalog rows of a canonical model on
+// stepRows returns the catalog rows of one kind of a canonical model on
 // providers with an active key (one provider when prov is set), available or
 // not (a row marked unavailable after a failure comes back on the next refresh).
-func (r *Repository) stepRows(ctx context.Context, orgID, canonical, prov string) ([]Row, error) {
+func (r *Repository) stepRows(ctx context.Context, orgID, canonical, prov, kind string) ([]Row, error) {
 	return r.query(ctx, `
 SELECT `+rowCols+`
 FROM org_model_catalog c
-WHERE org_id=$1 AND canonical_model=$2 AND kind='chat' AND ($3='' OR provider=$3)`+activeKeyClause+`
-ORDER BY provider, provider_model_id`, orgID, canonical, prov)
+WHERE org_id=$1 AND canonical_model=$2 AND kind=$4 AND ($3='' OR provider=$3)`+activeKeyClause+`
+ORDER BY provider, provider_model_id`, orgID, canonical, prov, kind)
 }
 
 // KnownCapabilities returns chat plus each tracked capability that at least
 // one available catalog row of the model declares "yes" (used for aliases
-// created from a single target, e.g. by the MCP tool).
+// created from a single target, e.g. by the MCP tool). A model that is only
+// an embedding model gets ["embedding"] (an embedding alias).
 func (r *Repository) KnownCapabilities(ctx context.Context, orgID, canonical string) ([]string, error) {
 	rows, err := r.Lookup(ctx, orgID, canonical, KindChat)
 	if err != nil {
 		return nil, err
+	}
+	if len(rows) == 0 {
+		emb, err := r.Lookup(ctx, orgID, canonical, KindEmbedding)
+		if err != nil {
+			return nil, err
+		}
+		if len(emb) > 0 {
+			return []string{CapEmbedding}, nil
+		}
 	}
 	caps := []string{CapChat}
 	for _, c := range ChatCapabilities {
@@ -395,8 +454,8 @@ func (r *Repository) KnownCapabilities(ctx context.Context, orgID, canonical str
 
 // ---- writes ----
 
-// checkName validates an alias name: syntax, not shadowing a chat model of
-// the org catalog (canonical name or provider id).
+// checkName validates an alias name: syntax, not shadowing a chat or
+// embedding model of the org catalog (canonical name or provider id).
 func (r *Repository) checkName(ctx context.Context, orgID, alias string) error {
 	if !aliasNameRe.MatchString(alias) {
 		return ErrAliasInvalid
@@ -404,7 +463,7 @@ func (r *Repository) checkName(ctx context.Context, orgID, alias string) error {
 	var shadows bool
 	if err := r.pool.QueryRow(ctx, `
 SELECT EXISTS (SELECT 1 FROM org_model_catalog
-  WHERE org_id=$1 AND kind='chat'
+  WHERE org_id=$1 AND kind IN ('chat','embedding')
     AND (canonical_model=$2 OR canonical_model=$3 OR lower(provider_model_id)=$2))`,
 		orgID, alias, Canonicalize("", alias)).Scan(&shadows); err != nil {
 		return err
@@ -557,9 +616,27 @@ func (r *Repository) UpsertAlias(ctx context.Context, orgID, alias, target, crea
 	if len(cur.Steps) > 1 {
 		return nil, "", ErrAliasMultiStep
 	}
-	a, err = r.SaveAlias(ctx, orgID, AliasSpec{Alias: alias, Description: cur.Description, Capabilities: cur.Capabilities,
+	caps := cur.Capabilities
+	// Repointing across kinds (chat <-> embedding) takes the new target's capabilities.
+	if known, err := r.KnownCapabilities(ctx, orgID, canonical); err != nil {
+		return nil, "", err
+	} else if embeddingCaps(known) != cur.EmbeddingOnly() {
+		caps = known
+	}
+	a, err = r.SaveAlias(ctx, orgID, AliasSpec{Alias: alias, Description: cur.Description, Capabilities: caps,
 		Strategy: cur.Strategy, Steps: []AliasStep{{Model: canonical, Weight: 1}}}, createdBy, false)
 	return a, cur.CanonicalModel, err
+}
+
+func article(kind string) string {
+	if kind == KindEmbedding {
+		return "an embedding"
+	}
+	return "a " + kind
+}
+
+func embeddingCaps(caps []string) bool {
+	return (&Alias{Capabilities: caps}).EmbeddingOnly()
 }
 
 // DeleteAlias removes an alias (and its steps); ErrAliasNotFound if absent.
@@ -574,17 +651,20 @@ func (r *Repository) DeleteAlias(ctx context.Context, orgID, alias string) error
 	return nil
 }
 
-// ProviderModel is one chat model a provider offers, for the alias editor.
+// ProviderModel is one chat or embedding model a provider offers, for the
+// alias editor.
 type ProviderModel struct {
+	Kind            string // chat | embedding
 	Canonical       string
 	ProviderModelID string
 	Available       bool
 	Caps            Caps
 }
 
-// ModelsByProvider lists, per provider with an active key, its chat models
-// (one entry per canonical model, the provider model id picked like the
-// resolver does) with capability flags.
+// ModelsByProvider lists, per provider with an active key, its chat and
+// embedding models (one entry per kind and canonical model, the provider
+// model id picked like the resolver does) with capability flags. Embedding
+// models are listed only for providers router0 can call for embeddings.
 func (r *Repository) ModelsByProvider(ctx context.Context, orgID string) (map[string][]ProviderModel, []string, error) {
 	provs, err := r.OrgProviders(ctx, orgID)
 	if err != nil {
@@ -594,16 +674,25 @@ func (r *Repository) ModelsByProvider(ctx context.Context, orgID string) (map[st
 	if err != nil {
 		return nil, nil, err
 	}
+	embRows, err := r.List(ctx, orgID, "", KindEmbedding, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, row := range embRows {
+		if providers.SupportsEmbeddings(row.Provider) {
+			rows = append(rows, row)
+		}
+	}
 	hasKey := map[string]bool{}
 	for _, p := range provs {
 		hasKey[p] = true
 	}
-	best := map[[2]string]Row{}
+	best := map[[3]string]Row{}
 	for _, row := range rows {
 		if !hasKey[row.Provider] {
 			continue
 		}
-		k := [2]string{row.Provider, row.Canonical}
+		k := [3]string{row.Provider, row.Kind, row.Canonical}
 		cur, ok := best[k]
 		if !ok || (row.Available && !cur.Available) || (row.Available == cur.Available && better(row, cur, "")) {
 			best[k] = row
@@ -614,10 +703,16 @@ func (r *Repository) ModelsByProvider(ctx context.Context, orgID string) (map[st
 		out[p] = []ProviderModel{}
 	}
 	for k, row := range best {
-		out[k[0]] = append(out[k[0]], ProviderModel{Canonical: row.Canonical, ProviderModelID: row.ProviderModelID, Available: row.Available, Caps: row.Caps})
+		out[k[0]] = append(out[k[0]], ProviderModel{Kind: row.Kind, Canonical: row.Canonical, ProviderModelID: row.ProviderModelID, Available: row.Available, Caps: row.Caps})
 	}
 	for p := range out {
-		sort.Slice(out[p], func(i, j int) bool { return out[p][i].Canonical < out[p][j].Canonical })
+		sort.Slice(out[p], func(i, j int) bool {
+			a, b := out[p][i], out[p][j]
+			if a.Kind != b.Kind {
+				return a.Kind == KindChat
+			}
+			return a.Canonical < b.Canonical
+		})
 	}
 	return out, provs, nil
 }

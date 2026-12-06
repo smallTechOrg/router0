@@ -285,6 +285,29 @@ func (r *Repository) LastRefreshed(ctx context.Context, orgID, provider string) 
 	return t, err
 }
 
+// Servable returns the org's available catalog rows that router0 can serve,
+// for /v1/models and the MCP list_models tool: chat models, then embedding
+// models on providers with an embeddings adapter. kind "" = both, else
+// KindChat or KindEmbedding only; q filters canonical names by substring.
+func (r *Repository) Servable(ctx context.Context, orgID, q, kind string) ([]Row, error) {
+	var out []Row
+	if kind == "" || kind == KindChat {
+		rows, err := r.List(ctx, orgID, q, KindChat, true)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+	}
+	if kind == "" || kind == KindEmbedding {
+		rows, err := r.List(ctx, orgID, q, KindEmbedding, true)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, embeddingCapable(rows)...)
+	}
+	return out, nil
+}
+
 // HasOtherKind reports whether the org has an available row for the canonical
 // model whose kind is not the given one (e.g. a non-chat model asked for as chat).
 func (r *Repository) HasOtherKind(ctx context.Context, orgID, canonical, kind string) (bool, error) {

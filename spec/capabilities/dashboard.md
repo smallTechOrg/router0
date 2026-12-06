@@ -36,6 +36,8 @@ Replaces the pool-status page. Cards: live tokens, active keys by provider, requ
 curl $ROUTER0_URL/v1/chat/completions -H "Authorization: Bearer r0-sk-…" \
   -H "Content-Type: application/json" -d '{"model":"llama-3.3-70b","messages":[{"role":"user","content":"hi"}]}'
 ```
+(SMA-160) A second copyable snippet shows `POST /v1/embeddings` with an array input (`{"model":"openai/text-embedding-3-small","input":["first text","second text"]}`), with a note on `dimensions`, `encoding_format`, `router0.kind` in `/v1/models` and a link to Aliases.
+
 A new user with no tokens sees a "Create your first service token" call-to-action linking to Tokens.
 
 ### Tokens (`/dashboard/tokens`) — Phase 1
@@ -52,7 +54,7 @@ An ordered list of providers that have keys, with ▲ ▼ buttons and Save (`PUT
 
 ### Requests (`/dashboard/requests`) — Phase 1
 
-Table (newest first, 50 per page, "Load older" uses `before`): time, token, canonical model, provider, key label, status (badge with HTTP code and `error_code`), latency, tokens in/out, attempts. Clicking a row expands the failover trail as a horizontal chain: `groq/groq-a ✕ rate_limit 429 (95 ms) → groq/groq-b ✓ (717 ms)`. Skipped candidates show `⤼ skipped: rate_limited 9s`. Filters: status, model, alias (SMA-129), token. An auto-refresh toggle (10 s). (SMA-129) An **Alias** column shows the requested alias and the step that served it (`chain · step 1`); trail entries of an alias request are prefixed with their step (`#0 meshapi/mesh-a ✕ …`).
+Table (newest first, 50 per page, "Load older" uses `before`): time, token, canonical model, provider, key label, status (badge with HTTP code and `error_code`), latency, tokens in/out, attempts. Clicking a row expands the failover trail as a horizontal chain: `groq/groq-a ✕ rate_limit 429 (95 ms) → groq/groq-b ✓ (717 ms)`. Skipped candidates show `⤼ skipped: rate_limited 9s`. Filters: status, kind (chat / embeddings, SMA-160), model, alias (SMA-129), token. Embedding requests carry an "embeddings" badge next to the model. An auto-refresh toggle (10 s). (SMA-129) An **Alias** column shows the requested alias and the step that served it (`chain · step 1`); trail entries of an alias request are prefixed with their step (`#0 meshapi/mesh-a ✕ …`).
 
 ### Catalog (`/dashboard/catalog`) — Phase 2
 
@@ -63,7 +65,7 @@ Search box (`?q=`) and a **kind filter** (`all | chat | image | audio | embeddin
 Sidebar entry after Catalog. Read-only for members (no New / Edit / Delete controls).
 
 - **List** (`GET /api/aliases`): name and description, strategy, capability chips, number of steps and a step summary (`meshapi: claude-haiku-5-5 → any: claude-haiku-4-5`, with weights for weighted), last update.
-- **Create / edit form** (owner/admin; `POST /api/aliases`, `PUT /api/aliases/{alias}`): name (fixed when editing), description, capability checkboxes (chat, vision, tools, json, embedding marked reserved; chat comes back when neither chat nor embedding is ticked), strategy select with a one-line explanation, and step rows numbered from 0 (as the header): provider dropdown ("Any provider" plus providers with active keys, from `GET /api/catalog/providers`), model dropdown filtered by the provider and by the declared capabilities (models known to lack one are hidden; unknown support is marked in the option), weight input only for weighted, ↑ / ↓ reorder, Remove, Add step (max 10). Inline notes per step: red when the model lacks a declared capability (save will be refused), amber when support is unknown.
+- **Create / edit form** (owner/admin; `POST /api/aliases`, `PUT /api/aliases/{alias}`): name (fixed when editing), description, a **type** (Chat or Embeddings, SMA-160; switching clears the step models), for chat aliases the capability checkboxes (chat always on, vision, tools, json; an embedding alias declares only `embedding`), strategy select with a one-line explanation, and step rows numbered from 0 (as the header): provider dropdown ("Any provider" plus providers with active keys, from `GET /api/catalog/providers`), model dropdown filtered by the alias type (chat or embedding models), the provider and the declared capabilities (models known to lack one are hidden; unknown support is marked in the option), weight input only for weighted, ↑ / ↓ reorder, Remove, Add step (max 10). Inline notes per step: red when the model lacks a declared capability (save will be refused), amber when support is unknown.
 - **Warnings** returned by a save are shown in an amber box until dismissed.
 - **Delete** asks inline (Delete? Callers get 404 · Delete · Cancel), no browser dialog.
 
@@ -71,11 +73,11 @@ Sidebar entry after Catalog. Read-only for members (no New / Edit / Delete contr
 
 Sidebar entry before Costs. Every org member sees it; it only reads (budgets and settings stay owner/admin on their own pages). Data from `GET /api/analytics` (api.md › Analytics).
 
-- **Filter row** above everything: time range buttons 24h · 7d (default) · 30d · Custom (UTC date pickers, `to` inclusive), then Agent (service token), Model, Provider and Alias selects filled with the values seen in the window, and Clear filters.
+- **Filter row** above everything: time range buttons 24h · 7d (default) · 30d · Custom (UTC date pickers, `to` inclusive), then Agent (service token), Model, Provider and Alias selects filled with the values seen in the window, a Request kind select (Chat / Embeddings, SMA-160), and Clear filters.
 - **Headline tiles:** estimated spend in the window (with the unpriced count, amber when > 0), month to date with the month-end projection (method in the tooltip), requests with error rate and failovers, tokens in/out, latency p50/p95, time to first token p50/p95 with the streamed-request count.
-- **Spend and tokens over time:** two stacked bar charts (hourly up to 48 h, else daily) split by Agent · Model · Provider · Alias (toggle). Charts are plain SVG: categorical colours in a fixed order (validated for the dark surface), the top seven keys by spend keep their colour across both charts, the rest fold into "Other"; a legend for two or more series and a hover tooltip per bar with the breakdown and total.
+- **Spend and tokens over time:** two stacked bar charts (hourly up to 48 h, else daily) split by Agent · Model · Provider · Alias · Kind (toggle). Charts are plain SVG: categorical colours in a fixed order (validated for the dark surface), the top seven keys by spend keep their colour across both charts, the rest fold into "Other"; a legend for two or more series and a hover tooltip per bar with the breakdown and total.
 - **Error rate over time:** single line with a hover crosshair; the tooltip adds requests, errors and failovers.
-- **Breakdown tables** by agent (names link to the drilldown), model, provider and alias: requests, errors (rate), tokens, estimated cost with "+N unpriced", share bar.
+- **Breakdown tables** by agent (names link to the drilldown), model, provider, alias and request kind (SMA-160): requests, errors (rate), tokens, estimated cost with "+N unpriced", share bar.
 - **Latency by model and provider:** p50/p95 latency, p50/p95 TTFT, streamed count.
 - **Failovers:** failed and skipped attempts by provider, provider model, error type, HTTP status and provider code (attempts, recovered/affected requests, last seen); what callers received (final error codes); recent requests that failed over with their trail.
 

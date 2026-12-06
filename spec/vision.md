@@ -43,7 +43,7 @@ An org owner:
 - Not a managed SaaS: it ships as a self-hosted Go binary plus a Next.js dashboard backed by PostgreSQL only, runnable bare-local on a developer machine.
 - Not an evaluation, fine-tuning, or model-hosting tool.
 - Not a conversation history store: callers own their message history; every request is stateless.
-- Out of scope (all phases): an embeddings API. There is no `/v1/embeddings` in any phase (no provider consensus on a standard; Claude has no embeddings API). `/v1/models` lists chat models only.
+- Embeddings (Phase 9, SMA-160): `POST /v1/embeddings`, OpenAI-compatible, on providers with an embeddings adapter (Mesh API; Claude has no embeddings API). `/v1/models` lists chat and embedding models, each with its kind.
 
 ## Scale Target
 
