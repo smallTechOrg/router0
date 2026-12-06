@@ -265,3 +265,23 @@ func TestAnthropicCancelledContext(t *testing.T) {
 		t.Fatalf("cancel classified transient: %v", err)
 	}
 }
+
+func TestAnthropicJSONObjectStripsFences(t *testing.T) {
+	var sent map[string]any
+	anthServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&sent)
+		_, _ = w.Write([]byte(`{"id":"msg_1","model":"claude-haiku-5-5","stop_reason":"end_turn","content":[{"type":"text","text":"` +
+			"```json\\n{\\\"greeting\\\": \\\"hi\\\"}\\n```" + `"}],"usage":{"input_tokens":3,"output_tokens":5}}`))
+	})
+	resp, err := anthProvider(t).Complete(context.Background(), &ChatRequest{Model: "claude-haiku-5-5",
+		Messages: []ChatMessage{{Role: "user", Content: "x"}}, ResponseFormat: map[string]any{"type": "json_object"}}, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Content != `{"greeting": "hi"}` {
+		t.Fatalf("content %q", resp.Content)
+	}
+	if sent["system"] != jsonObjectInstruction {
+		t.Fatalf("system %v", sent["system"])
+	}
+}

@@ -83,9 +83,12 @@ Request translation (OpenAI → Anthropic Messages):
 | `tool_choice` `"auto"` / `"none"` / `"required"` / `{"type":"function","function":{"name":X}}` | `{"type":"auto"}` / `{"type":"none"}` / `{"type":"any"}` / `{"type":"tool","name":X}` |
 | `parallel_tool_calls: false` | `tool_choice.disable_parallel_tool_use: true` |
 | `max_tokens` (absent) | required by Anthropic; default `4096`. Assumed |
-| `temperature` | clamped to [0, 1]. Assumed |
+| `temperature` | clamped to [0, 1]; dropped for models that reject it (api.md › Model compatibility) |
 | `stop` | `stop_sequences` |
-| `top_p` | `top_p` |
+| `top_p` | `top_p`; dropped like `temperature` |
+| `response_format` `json_schema` (SMA-162) | `output_config: {"format": {"type": "json_schema", "schema": <schema rewritten for Claude>}}` (structured outputs: Haiku 4.5+, Sonnet 4.5+, Opus 4.1+, Fable, Mythos). Older models: the schema is appended to `system` as an instruction. Missing `json_schema.schema` → `400 invalid_response_format` before calling |
+| `response_format` `json_object` (SMA-162) | instruction appended to `system` ("Respond with a single valid JSON object and nothing else …"); a non-streaming reply that is exactly one fenced code block holding valid JSON is unwrapped |
+| `response_format` `text` / absent | nothing. Any other `type` → `400 invalid_response_format` |
 
 Response translation: `text` blocks are concatenated into `message.content`; `tool_use` blocks → `tool_calls[{id, type:"function", function:{name, arguments: JSON-encoded input}}]`. `stop_reason`: `end_turn`/`stop_sequence` → `stop`, `max_tokens` → `length`, `tool_use` → `tool_calls`. `usage.input_tokens`/`output_tokens` → `prompt_tokens`/`completion_tokens`.
 

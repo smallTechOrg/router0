@@ -289,7 +289,7 @@ Structured `slog` key-values only. Base field `service: "router0"`. One `request
 
 - Provider keys: decrypted per attempt inside the attempt func, passed as a parameter, never stored in a struct that outlives the attempt.
 - Service tokens: full value returned once at creation; only `sha256` hex and a 12-char display prefix are stored.
-- Provider error bodies: may be returned to the calling service inside `error.message` for `400 upstream_rejected_request`, but are never persisted. `request_attempts.error_message` stores only the provider's structured error `code`/`type`, truncated to 200 chars.
+- Provider error bodies: the raw body is never persisted. The provider's error `message` may be returned to the calling service inside `error.message` for `400 upstream_rejected_request`, and (SMA-162) is stored in `request_attempts.error_message` after `providers.SanitizeErrorMessage`: anything that looks like a key or token (`sk-…`, `rsk_…`, `AIza…`, `Bearer …`, JWTs, `api_key=…`, 32+ char letter/digit strings) is replaced with `[redacted]`, whitespace is collapsed, and the text is cut to 500 bytes. The structured `code`/`type` stays in `provider_error_code` (≤ 200 chars). Messages are never written to logs.
 - No prompt or response content is persisted anywhere, including logs and in-memory caches.
 
 ### Tests

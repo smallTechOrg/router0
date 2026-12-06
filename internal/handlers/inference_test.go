@@ -26,6 +26,7 @@ type fakeProv struct {
 	name  string
 	mu    sync.Mutex
 	calls []string // api keys used
+	reqs  []providers.ChatRequest
 	// behaviour by api key
 	complete func(key string) (*providers.ChatResponse, error)
 	stream   func(ctx context.Context, key string) (<-chan providers.ChatChunk, error)
@@ -35,12 +36,14 @@ func (f *fakeProv) Name() string { return f.name }
 func (f *fakeProv) Complete(ctx context.Context, req *providers.ChatRequest, key string) (*providers.ChatResponse, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, key+"|"+req.Model)
+	f.reqs = append(f.reqs, *req)
 	f.mu.Unlock()
 	return f.complete(key)
 }
 func (f *fakeProv) Stream(ctx context.Context, req *providers.ChatRequest, key string) (<-chan providers.ChatChunk, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, key+"|"+req.Model)
+	f.reqs = append(f.reqs, *req)
 	f.mu.Unlock()
 	return f.stream(ctx, key)
 }
@@ -53,10 +56,17 @@ func (f *fakeProv) ListModels(ctx context.Context, k string) ([]providers.ModelI
 }
 func (f *fakeProv) callCount() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.calls) }
 
-type stubResolver struct{ entries []catalog.Entry }
+type stubResolver struct {
+	entries []catalog.Entry
+	name    string // requested name that resolves ("" = "llama")
+}
 
 func (s stubResolver) Resolve(ctx context.Context, org, req string) ([]catalog.Entry, error) {
-	if req != "llama" {
+	name := s.name
+	if name == "" {
+		name = "llama"
+	}
+	if req != name {
 		return nil, nil
 	}
 	return s.entries, nil
@@ -108,15 +118,20 @@ func pkey(id, label string) *keys.ProviderKey {
 
 func newRig(t *testing.T, order []string) *rig {
 	t.Helper()
+	return newRigResolver(t, order, stubResolver{entries: []catalog.Entry{
+		{Canonical: "llama", Provider: "fakea", ProviderModelID: "llama-a", Kind: "chat"},
+		{Canonical: "llama", Provider: "fakeb", ProviderModelID: "llama-b", Kind: "chat"},
+	}})
+}
+
+func newRigResolver(t *testing.T, order []string, res stubResolver) *rig {
+	t.Helper()
 	r := &rig{a: &fakeProv{name: "fakea"}, b: &fakeProv{name: "fakeb"}, states: &memStates{}}
 	providers.Register(r.a)
 	providers.Register(r.b)
 	ex := routing.NewExecutor(routing.Config{States: r.states, MaxAttempts: 8, AttemptTimeout: 5 * time.Second})
 	h := NewInferenceHandler(InferenceConfig{
-		Resolver: stubResolver{entries: []catalog.Entry{
-			{Canonical: "llama", Provider: "fakea", ProviderModelID: "llama-a", Kind: "chat"},
-			{Canonical: "llama", Provider: "fakeb", ProviderModelID: "llama-b", Kind: "chat"},
-		}},
+		Resolver: res,
 		Priority: stubOrder(order),
 		Keys: stubKeys{
 			"fakea": {pkey("ka1", "a1"), pkey("ka2", "a2")},
@@ -454,5 +469,57 @@ func TestInference_StreamAllFailBeforeCommitReturnsJSONError(t *testing.T) {
 	m := decode(t, resp)
 	if resp.StatusCode != 402 || m["error"].(map[string]any)["code"] != "insufficient_credits" {
 		t.Fatalf("%d %v", resp.StatusCode, m)
+	}
+}
+
+func TestInference_DropsParamsTheModelRejects(t *testing.T) {
+	r := newRigResolver(t, []string{"fakea", "fakeb"}, stubResolver{name: "claude", entries: []catalog.Entry{
+		{Canonical: "claude", Provider: "fakea", ProviderModelID: "anthropic/claude-sonnet-5.5", Kind: "chat"},
+		{Canonical: "claude", Provider: "fakeb", ProviderModelID: "claude-haiku-4-5", Kind: "chat"},
+	}})
+	r.a.complete = func(key string) (*providers.ChatResponse, error) {
+		if key == "a1" {
+			return nil, pe(providers.ErrorClassTransient, 503, 0)
+		}
+		return okResp("ok")
+	}
+	r.b.complete = func(key string) (*providers.ChatResponse, error) { return okResp("ok") }
+	const req = `{"model":"claude","temperature":0.2,"top_p":0.9,"messages":[{"role":"user","content":"hi"}],
+	  "response_format":{"type":"json_schema","json_schema":{"name":"t","schema":{"type":"object","properties":{"c":{"type":"number","minimum":0}},"required":["c"]}}}}`
+	resp := r.post(t, req, nil)
+	_ = decode(t, resp)
+	if resp.StatusCode != 200 || resp.Header.Get("X-Router0-Dropped-Params") != "temperature,top_p" {
+		t.Fatalf("status %d dropped %q", resp.StatusCode, resp.Header.Get("X-Router0-Dropped-Params"))
+	}
+	if len(r.a.reqs) != 2 {
+		t.Fatalf("calls %v", r.a.calls)
+	}
+	for _, got := range r.a.reqs {
+		if got.Temperature != nil || got.TopP != nil {
+			t.Fatalf("sampling forwarded to %s", got.Model)
+		}
+		if s := mustString(got.ResponseFormat); strings.Contains(s, `"minimum"`) || !strings.Contains(s, `(minimum: 0)`) {
+			t.Fatalf("schema not rewritten: %s", s)
+		}
+	}
+
+	// Haiku 4.5 keeps them, and no header is set.
+	resp = r.post(t, req, map[string]string{"X-Router0-Providers": "fakeb"})
+	_ = decode(t, resp)
+	if resp.StatusCode != 200 || resp.Header.Get("X-Router0-Dropped-Params") != "" {
+		t.Fatalf("status %d dropped %q", resp.StatusCode, resp.Header.Get("X-Router0-Dropped-Params"))
+	}
+	if got := r.b.reqs[len(r.b.reqs)-1]; got.Temperature == nil || *got.Temperature != 0.2 || got.TopP == nil {
+		t.Fatalf("haiku 4.5 lost sampling: %+v", got)
+	}
+
+	// Streaming: the header is set on the committed stream.
+	r.a.stream = func(ctx context.Context, key string) (<-chan providers.ChatChunk, error) {
+		return chunks(providers.ChatChunk{Content: "x"}, providers.ChatChunk{Done: true}), nil
+	}
+	resp = r.post(t, strings.Replace(req, `"model":"claude"`, `"model":"claude","stream":true`, 1), map[string]string{"X-Router0-Providers": "fakea"})
+	_, _ = readSSE(t, resp)
+	if resp.Header.Get("X-Router0-Dropped-Params") != "temperature,top_p" {
+		t.Fatalf("stream dropped %q", resp.Header.Get("X-Router0-Dropped-Params"))
 	}
 }

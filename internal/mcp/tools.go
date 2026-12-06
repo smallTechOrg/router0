@@ -744,10 +744,11 @@ func buildTools(st Store, ln links) []tool {
 				"`providers` (per provider: successful, failed and skipped attempts and latency percentiles of successful attempts); and `attempt_failures` " +
 				"(per provider and error type: rate_limit, insufficient_credits, auth, model_unavailable, bad_request, transient; or the skip reason when a key was skipped, e.g. rate_limited, credits_exhausted, budget_exhausted); " +
 				"`models` (requests that ended in an error per 'model @ provider', most errors first; provider 'none' = nothing could serve it) and `attempt_details` " +
-				"(failed/skipped upstream attempts per provider, provider model, error type, HTTP status and provider error code, with how many requests a later attempt recovered). " +
+				"(failed/skipped upstream attempts per provider, provider model, error type, HTTP status and provider error code, with how many requests a later attempt recovered, " +
+				"and `error_message`: the provider's own error text from the group's latest attempt, e.g. which parameter it rejected). " +
 				"Time window: a named `period` (default 7d here; 'yesterday' for yesterday) or a custom `from`/`to` range (max 92 days). Narrow with `token`, `model`, `provider` (the attempt's provider for attempt lists) or `alias`. " +
 				"Use for 'which model failed most yesterday', 'is provider X failing', 'why are requests erroring', 'how often do we fail over'. For latency per model use get_latency. " +
-				"Error messages and prompts are not stored, only error types and codes." + linkNote + " (Analytics page; `requests_url` is the Requests page with each failover trail.)",
+				"Prompts are not stored; provider error messages are stored truncated (500 chars) with key-like strings redacted." + linkNote + " (Analytics page; `requests_url` is the Requests page with each failover trail.)",
 			InputSchema: obj(filterProps(windowProps(map[string]any{
 				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": maxReliability, "description": "Max rows per list (default 20)."},
 			}))),

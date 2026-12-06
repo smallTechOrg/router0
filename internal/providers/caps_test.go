@@ -79,6 +79,8 @@ func TestAnthropicListModelsCapabilities(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":[
 		 {"id":"claude-haiku-4-5","capabilities":{"image_input":{"supported":true},"structured_outputs":{"supported":true}}},
 		 {"id":"claude-text-only","capabilities":{"image_input":{"supported":false}}},
+		 {"id":"claude-sonnet-5-5"},
+		 {"id":"claude-no-so","capabilities":{"structured_outputs":{"supported":false}}},
 		 {"id":"claude-old"}],"has_more":false}`))
 	})
 	ms, err := anthProvider(t).ListModels(context.Background(), "k")
@@ -86,9 +88,12 @@ func TestAnthropicListModelsCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][3]string{
-		"claude-haiku-4-5": {"yes", "yes", "unknown"}, // json unknown: the adapter does not forward response_format
-		"claude-text-only": {"no", "yes", "unknown"},
-		"claude-old":       {"unknown", "yes", "unknown"},
+		// json: the Models API's structured_outputs flag, else the model-family rule
+		"claude-haiku-4-5":  {"yes", "yes", "yes"},
+		"claude-text-only":  {"no", "yes", "unknown"},
+		"claude-sonnet-5-5": {"unknown", "yes", "yes"},
+		"claude-no-so":      {"unknown", "yes", "no"},
+		"claude-old":        {"unknown", "yes", "unknown"},
 	}
 	for _, m := range ms {
 		if got := caps3(m.Caps); got != want[m.ID] {

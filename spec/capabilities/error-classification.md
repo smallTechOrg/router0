@@ -52,7 +52,7 @@ Turns every provider failure into one of six classes, records a time-boxed state
 8. HTTP 400, 413, 422 → `bad_request`.
 9. Anything else → `transient`.
 
-`Code` = the provider's structured `error.code`/`error.type` string (≤ 200 chars). `Message` = the provider's `error.message` (kept in memory for a possible `400 upstream_rejected_request` response, never persisted).
+`Code` = the provider's structured `error.code`/`error.type` string (≤ 200 chars). `Message` = the provider's `error.message` (≤ 1000 chars; returned in a possible `400 upstream_rejected_request` response, and stored sanitised in `request_attempts.error_message` (≤ 500 bytes, secrets redacted; SMA-162); never logged).
 
 ### Cooldown duration for `rate_limit`
 
@@ -120,4 +120,4 @@ Every error body includes `error.router0.attempts` (provider, key label, outcome
 - [ ] Integration: one key 429 (`Retry-After: 20`), the other 402 → 429 with `Retry-After` 20 (±1).
 - [ ] Integration: unknown model → 404 `model_not_found` with `param: "model"`, and no provider calls.
 - [ ] Integration: the OpenAI Python/Node SDK error mapping holds: the status codes and `error.code` values in responses equal the table above (asserted on raw HTTP in Go).
-- [ ] No `request_attempts.error_message` value is longer than 200 chars or contains the mock's sentinel body text `SENTINEL-BODY`.
+- [ ] No `request_attempts.error_message` value is longer than 500 chars; the mock's sentinel body text `SENTINEL-BODY` appears only in `error_message` (the provider's message), never in another column or table, and no prompt/response text is stored.

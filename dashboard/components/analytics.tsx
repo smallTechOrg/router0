@@ -196,7 +196,7 @@ export function FailuresTable({ rows }: { rows: AnalyticsFailure[] }) {
         <caption className="sr-only">Failed and skipped attempts</caption>
         <thead>
           <tr className="border-b border-neutral-800">
-            {['Provider', 'Model', 'Outcome', 'Error', 'HTTP', 'Provider code', 'Attempts', 'Recovered', 'Last'].map((h) => <th key={h} scope="col" className={thCls}>{h}</th>)}
+            {['Provider', 'Model', 'Outcome', 'Error', 'HTTP', 'Provider code', 'Provider message', 'Attempts', 'Recovered', 'Last'].map((h) => <th key={h} scope="col" className={thCls}>{h}</th>)}
           </tr>
         </thead>
         <tbody>
@@ -208,6 +208,7 @@ export function FailuresTable({ rows }: { rows: AnalyticsFailure[] }) {
               <td className={`${tdCls} font-mono text-xs`}>{r.error_type}</td>
               <td className={tdCls}>{r.http_status ?? '—'}</td>
               <td className={`${tdCls} max-w-[12rem] truncate font-mono text-xs`} title={r.provider_error_code ?? ''}>{r.provider_error_code ?? '—'}</td>
+              <td className={`${tdCls} max-w-[24rem] truncate text-xs`} title={r.error_message ?? ''}>{r.error_message ?? '—'}</td>
               <td className={tdCls}>{r.count.toLocaleString()}</td>
               <td className={tdCls} title="Requests a later attempt still served">{r.recovered.toLocaleString()} / {r.requests.toLocaleString()}</td>
               <td className={`${tdCls} whitespace-nowrap text-xs`}>{fmtTime(r.last_at)}</td>

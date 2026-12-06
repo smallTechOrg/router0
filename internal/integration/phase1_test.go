@@ -773,16 +773,28 @@ func TestPhase1_NoContentStored(t *testing.T) {
 	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM request_attempts WHERE org_id = $1 AND outcome = 'error'`, tn.orgID).Scan(&n); err != nil || n < 2 {
 		t.Fatalf("request_attempts error rows: %d err=%v", n, err)
 	}
-	// no sentinel anywhere in any column of the org's rows (prompt, response, provider body)
+	// No prompt or response text in any column of the org's rows. The provider's
+	// error message (which the mock tags SENTINEL-BODY) is stored only in
+	// request_attempts.error_message, sanitised and <= 500 chars.
 	for _, tbl := range []string{"request_metadata", "request_attempts"} {
-		if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM `+tbl+` t WHERE t.org_id = $1 AND t::text ILIKE '%sentinel%'`, tn.orgID).Scan(&n); err != nil {
+		if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM `+tbl+` t WHERE t.org_id = $1 AND (t::text ILIKE '%sentinel-prompt%' OR t::text ILIKE '%sentinel-resp%')`, tn.orgID).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		if n != 0 {
-			t.Fatalf("%s holds SENTINEL content in %d rows", tbl, n)
+			t.Fatalf("%s holds prompt/response content in %d rows", tbl, n)
 		}
 	}
-	if err := e.pool.QueryRow(ctx, `SELECT COALESCE(max(length(error_message)),0) FROM request_attempts WHERE org_id = $1`, tn.orgID).Scan(&n); err != nil || n > 200 {
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM request_metadata t WHERE t.org_id = $1 AND t::text ILIKE '%sentinel%'`, tn.orgID).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("request_metadata holds provider error text in %d rows (err=%v)", n, err)
+	}
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM request_attempts t WHERE t.org_id = $1
+		AND (to_jsonb(t) - 'error_message')::text ILIKE '%sentinel%'`, tn.orgID).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("request_attempts holds provider error text outside error_message in %d rows (err=%v)", n, err)
+	}
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM request_attempts WHERE org_id = $1 AND outcome = 'error' AND error_message ILIKE '%SENTINEL-BODY%'`, tn.orgID).Scan(&n); err != nil || n < 2 {
+		t.Fatalf("provider error messages stored: %d err=%v", n, err)
+	}
+	if err := e.pool.QueryRow(ctx, `SELECT COALESCE(max(length(error_message)),0) FROM request_attempts WHERE org_id = $1`, tn.orgID).Scan(&n); err != nil || n > 500 {
 		t.Fatalf("error_message length %d err=%v", n, err)
 	}
 }

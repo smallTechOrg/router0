@@ -88,7 +88,7 @@ Each catalog row carries three tri-state flags, `supports_vision`, `supports_too
 |----------|--------|-------|------|
 | Mesh API | `input_modalities` contains `image` (or `supports_vision`) | `supports_tools` (or `tools`/`functions` in `supported_parameters`) | `response_format`/`structured_outputs` in `supported_parameters`, or a `supports_json_mode`-style flag |
 | OpenRouter | `architecture.input_modalities` contains `image` | `supported_parameters` has `tools` | `supported_parameters` has `response_format` or `structured_outputs` |
-| Anthropic | Models API `capabilities.image_input.supported` | yes (every listed Claude model; router0 translates tools) | unknown (the adapter does not forward `response_format`) |
+| Anthropic | Models API `capabilities.image_input.supported` | yes (every listed Claude model; router0 translates tools) | Models API `capabilities.structured_outputs.supported`; when absent, yes for model families with structured outputs (Haiku 4.5+, Sonnet 4.5+, Opus 4.1+, Fable, Mythos), else unknown (SMA-162: `response_format` is translated) |
 | Groq, Gemini, NVIDIA, Together, Baseten | unknown | unknown | unknown |
 
 A field the listing omits stays unknown. Alias validation and request-time step skipping use these flags (routing-engine.md › Alias plans); plain-model requests ignore them.

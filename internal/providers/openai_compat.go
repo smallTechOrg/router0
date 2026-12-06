@@ -58,7 +58,10 @@ type streamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
 }
 
-func buildWireReq(req *ChatRequest, stream bool) openAICompletionReq {
+func buildWireReq(in *ChatRequest, stream bool) openAICompletionReq {
+	r := *in
+	req := &r
+	ApplyModelCompat(req) // idempotent; the handler normally applied it already
 	w := openAICompletionReq{
 		Model:          req.Model,
 		Messages:       req.Messages,

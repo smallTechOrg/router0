@@ -86,6 +86,8 @@ Same flow without the `*_BASE_URL` overrides: add real Groq / OpenRouter keys an
 
 **Using router0 from an OpenAI-compatible agent:** base URL `http://localhost:8080/v1`, API key = a service token (`r0-sk-...`), model = a canonical name from `GET /v1/models` (for example `claude-sonnet-5-5`, `gemini-2.5-flash`, `llama-3.3-70b`, `mistral-7b`). Pin a provider with `X-Router0-Providers: google` (or `anthropic`, `meshapi`/`aifiesta`/`mesh`).
 
+**Model compatibility:** router0 adapts each attempt to the model that serves it, so a request does not fail on a parameter that model rejects. Claude models that deprecate sampling (Opus 4.7+, Sonnet 5+, Haiku 5+, Fable, Mythos) get no `temperature`/`top_p`; OpenAI reasoning models (`gpt-5*`, `o*`) get no `stop`; the response header `X-Router0-Dropped-Params` lists what was removed. A `json_schema` `response_format` sent to any Claude model is rewritten for Claude structured outputs (numeric bounds and other unsupported keywords move into the field `description`), and the native Anthropic adapter enforces it with structured outputs (`json_object` becomes an instruction). Rules live in `internal/providers/compat.go`; details in `spec/api.md` › Model compatibility. Failed attempts keep the provider's error message (secrets redacted, max 500 chars), shown in the dashboard's Requests trail and in analytics/MCP failure lists.
+
 ```python
 from openai import OpenAI
 c = OpenAI(base_url="http://localhost:8080/v1", api_key="r0-sk-...")
