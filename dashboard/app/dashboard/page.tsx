@@ -18,7 +18,7 @@ const snippetFor = (base: string) => `curl ${base}/chat/completions \\
 const embedSnippetFor = (base: string) => `curl ${base}/embeddings \\
   -H "Authorization: Bearer r0-sk-..." \\
   -H "Content-Type: application/json" \\
-  -d '{"model":"openai/text-embedding-3-small","input":["first text","second text"]}'`;
+  -d '{"model":"mistralai/mistral-embed","input":["first text","second text"]}'`;
 
 export default function OverviewPage() {
   const { token, me, meError } = useAuth();
