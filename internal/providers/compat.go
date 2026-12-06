@@ -305,6 +305,17 @@ func claudeSchemaObject(n map[string]any) map[string]any {
 			out[k] = v
 		}
 	}
+	// prefixItems (tuple schemas) is rejected: each position's schema becomes
+	// one branch of items.anyOf and the order is noted in the description.
+	if pi, ok := out["prefixItems"].([]any); ok {
+		delete(out, "prefixItems")
+		if len(pi) > 0 {
+			if _, has := out["items"]; !has || out["items"] == false {
+				out["items"] = map[string]any{"anyOf": pi}
+			}
+			notes = append(notes, fmt.Sprintf("prefixItems: item i (0-based, first %d) must match the i-th anyOf branch of items, in order", len(pi)))
+		}
+	}
 	for _, k := range claudeMovedKeywords {
 		if v, ok := out[k]; ok {
 			note(k, v)
@@ -380,6 +391,22 @@ func isZeroOrOne(v any) bool {
 		return x == 0 || x == 1
 	case int64:
 		return x == 0 || x == 1
+	}
+	return false
+}
+
+// claudeJSONObject reports whether req asks a Claude model for json_object
+// output. That mode is instruction-only (not enforced), and Claude often wraps
+// the reply in a ```json fence, so callers strip it (see stripJSONFences).
+func claudeJSONObject(req *ChatRequest) bool {
+	rf, err := parseResponseFormat(req.ResponseFormat)
+	if err != nil || rf.Type != "json_object" {
+		return false
+	}
+	for _, r := range RulesFor(req.Model) {
+		if r.ClaudeSchema {
+			return true
+		}
 	}
 	return false
 }

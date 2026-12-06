@@ -239,3 +239,55 @@ func TestSanitizeErrorMessage(t *testing.T) {
 		t.Fatalf("long: %d %q", len(long), long[len(long)-10:])
 	}
 }
+
+func TestClaudeSchemaPrefixItems(t *testing.T) {
+	in := map[string]any{
+		"type": "array",
+		"prefixItems": []any{
+			map[string]any{"type": "string"},
+			map[string]any{"type": "number", "minimum": 0},
+		},
+	}
+	out := ClaudeSchema(in)
+	if _, ok := out["prefixItems"]; ok {
+		t.Fatalf("prefixItems must be removed: %v", out)
+	}
+	items, _ := out["items"].(map[string]any)
+	branches, _ := items["anyOf"].([]any)
+	if len(branches) != 2 {
+		t.Fatalf("items.anyOf should hold the 2 positional schemas: %v", out)
+	}
+	if b, _ := branches[1].(map[string]any); b["minimum"] != nil {
+		t.Errorf("positional schemas must be rewritten too: %v", b)
+	}
+	if d, _ := out["description"].(string); !strings.Contains(d, "prefixItems") {
+		t.Errorf("order must be noted in the description: %q", d)
+	}
+	if _, ok := in["prefixItems"]; !ok {
+		t.Error("input must not be modified")
+	}
+	again := ClaudeSchema(out)
+	if !reflect.DeepEqual(again, out) {
+		t.Errorf("rewrite must be idempotent:\n%v\n%v", out, again)
+	}
+}
+
+func TestClaudeJSONObject(t *testing.T) {
+	jo := map[string]any{"type": "json_object"}
+	cases := []struct {
+		model string
+		rf    any
+		want  bool
+	}{
+		{"anthropic/claude-haiku-5.5", jo, true},
+		{"claude-sonnet-5-5", jo, true},
+		{"anthropic/claude-haiku-5.5", map[string]any{"type": "json_schema", "json_schema": map[string]any{"schema": map[string]any{}}}, false},
+		{"anthropic/claude-haiku-5.5", nil, false},
+		{"openai/gpt-4o-mini", jo, false},
+	}
+	for _, c := range cases {
+		if got := claudeJSONObject(&ChatRequest{Model: c.model, ResponseFormat: c.rf}); got != c.want {
+			t.Errorf("%s %v: got %v want %v", c.model, c.rf, got, c.want)
+		}
+	}
+}
