@@ -206,9 +206,11 @@ func TestPhase7_AliasCapabilities(t *testing.T) {
 	if r.status != 404 || str(dig(r.json(), "error", "code")) != "model_not_found" {
 		t.Fatalf("no capable step: %s", r)
 	}
-	tn.createAlias(J{"alias": "vecs", "capabilities": []string{"embedding"}, "steps": []J{{"model": "llama-3.3-70b"}}})
-	if r := tn.chat(tok, chatOpts{model: "vecs"}); r.status != 400 || str(dig(r.json(), "error", "code")) != "capability_not_supported" {
-		t.Fatalf("embedding-only alias: %s", r)
+	// An embedding alias's steps must be embedding models (SMA-160; chat
+	// requests to embedding aliases are covered in phase9_test.go).
+	if r := tn.api("POST", "/api/aliases", J{"alias": "vecs", "capabilities": []string{"embedding"}, "steps": []J{{"model": "llama-3.3-70b"}}}); r.status != 422 ||
+		str(dig(r.json(), "error", "code")) != "model_not_offered" || !strings.Contains(str(dig(r.json(), "error", "message")), "not an embedding model") {
+		t.Fatalf("embedding alias with a chat step: %s", r)
 	}
 }
 

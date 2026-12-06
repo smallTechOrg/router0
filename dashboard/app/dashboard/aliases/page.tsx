@@ -10,13 +10,15 @@ import {
   btnDanger, btnGhost, btnPrimary, Card, EmptyState, ErrorBanner, fmtTime, inputCls, Loading, Notice, PageHeader, tdCls, thCls,
 } from '@/components/ui';
 
+/** Capabilities of a chat alias (an embedding alias declares only "embedding"). */
 const CAPS: { id: AliasCapability; label: string; hint: string }[] = [
-  { id: 'chat', label: 'Chat', hint: 'Chat completions (always on unless the alias is embedding-only)' },
+  { id: 'chat', label: 'Chat', hint: 'Chat completions (always on for a chat alias)' },
   { id: 'vision', label: 'Vision', hint: 'Requests with image_url parts' },
   { id: 'tools', label: 'Tools', hint: 'Requests with tools or functions' },
   { id: 'json', label: 'JSON', hint: 'response_format json_object or json_schema' },
-  { id: 'embedding', label: 'Embedding', hint: 'Reserved: /v1/embeddings is not served yet' },
 ];
+type AliasKind = 'chat' | 'embedding';
+const kindOf = (caps: AliasCapability[]): AliasKind => (caps.includes('embedding') && !caps.includes('chat') ? 'embedding' : 'chat');
 const CHECKED_CAPS = ['vision', 'tools', 'json'] as const;
 type CheckedCap = (typeof CHECKED_CAPS)[number];
 
@@ -85,7 +87,9 @@ export default function AliasesPage() {
   }
   function startEdit(a: Alias) {
     setDraft({
-      alias: a.alias, description: a.description, capabilities: [...a.capabilities], strategy: a.strategy,
+      alias: a.alias, description: a.description, strategy: a.strategy,
+      // An alias is either chat or embedding (an old alias may list both: it is a chat alias).
+      capabilities: kindOf(a.capabilities) === 'embedding' ? ['embedding'] : a.capabilities.filter((c) => c !== 'embedding'),
       steps: a.steps.map((s) => ({ ...s })),
     });
     setEditing(a.alias); setFormErr(''); setWarnings(null);
@@ -241,7 +245,16 @@ function AliasEditor({
   onSubmit: (e: React.FormEvent) => void;
   onCancel: () => void;
 }) {
-  const providers = options?.providers ?? [];
+  const kind = kindOf(draft.capabilities);
+  // Only models of the alias's kind can be steps: chat models for a chat alias,
+  // embedding models for an embedding alias. Providers without any are hidden
+  // (unless a step already uses them).
+  const providers = useMemo(
+    () => (options?.providers ?? [])
+      .map((p) => ({ ...p, models: p.models.filter((o) => (o.kind ?? 'chat') === kind) }))
+      .filter((p) => p.models.length > 0 || draft.steps.some((s) => s.provider === p.provider)),
+    [options, kind, draft.steps],
+  );
   const strategies = options?.strategies?.length ? options.strategies : ['ordered', 'round_robin', 'weighted'];
   const declared = CHECKED_CAPS.filter((c) => draft.capabilities.includes(c));
   const weighted = draft.strategy === 'weighted';
@@ -265,8 +278,17 @@ function AliasEditor({
 
   function toggleCap(c: AliasCapability, on: boolean) {
     let caps = on ? Array.from(new Set([...draft.capabilities, c])) : draft.capabilities.filter((x) => x !== c);
-    if (!caps.includes('chat') && !caps.includes('embedding')) caps = ['chat', ...caps];
+    if (!caps.includes('chat')) caps = ['chat', ...caps];
     set({ capabilities: CAPS.map((x) => x.id).filter((x) => caps.includes(x)) });
+  }
+
+  /** Switching between a chat and an embedding alias resets the step models (they must be of the new kind). */
+  function setKind(k: AliasKind) {
+    if (k === kind) return;
+    set({
+      capabilities: k === 'embedding' ? ['embedding'] : ['chat'],
+      steps: draft.steps.map((s) => ({ ...s, provider: null, model: '' })),
+    });
   }
 
   /** Options for a step's provider, each with its combined capability flags. */
@@ -308,18 +330,39 @@ function AliasEditor({
         </div>
 
         <fieldset>
-          <legend className="mb-1.5 text-sm font-medium text-neutral-300">Capabilities</legend>
-          <p className="mb-2 text-xs text-neutral-500">Requests that need a capability the alias does not declare are rejected with 400. Models known to lack a declared capability cannot be added.</p>
+          <legend className="mb-1.5 text-sm font-medium text-neutral-300">Type</legend>
           <div className="flex flex-wrap gap-x-5 gap-y-2">
-            {CAPS.map((c) => (
-              <label key={c.id} className="flex items-center gap-2 text-sm text-neutral-300" title={c.hint}>
-                <input type="checkbox" checked={draft.capabilities.includes(c.id)} onChange={(e) => toggleCap(c.id, e.target.checked)} />
-                {c.label}
-                {c.id === 'embedding' && <span className="text-xs text-neutral-500">(reserved)</span>}
-              </label>
-            ))}
+            <label className="flex items-center gap-2 text-sm text-neutral-300">
+              <input type="radio" name="al-kind" checked={kind === 'chat'} onChange={() => setKind('chat')} />
+              Chat <span className="text-xs text-neutral-500">(POST /v1/chat/completions)</span>
+            </label>
+            <label className="flex items-center gap-2 text-sm text-neutral-300">
+              <input type="radio" name="al-kind" checked={kind === 'embedding'} onChange={() => setKind('embedding')} />
+              Embeddings <span className="text-xs text-neutral-500">(POST /v1/embeddings)</span>
+            </label>
           </div>
+          <p className="mt-1 text-xs text-neutral-500">
+            {kind === 'embedding'
+              ? 'Steps are embedding models. Chat requests to this alias are rejected with 400. Keep every step on the same embedding model family and dimensions: vectors from different models cannot be compared.'
+              : 'Steps are chat models. Embeddings requests to this alias are rejected with 400.'}
+          </p>
         </fieldset>
+
+        {kind === 'chat' && (
+          <fieldset>
+            <legend className="mb-1.5 text-sm font-medium text-neutral-300">Capabilities</legend>
+            <p className="mb-2 text-xs text-neutral-500">Requests that need a capability the alias does not declare are rejected with 400. Models known to lack a declared capability cannot be added.</p>
+            <div className="flex flex-wrap gap-x-5 gap-y-2">
+              {CAPS.map((c) => (
+                <label key={c.id} className="flex items-center gap-2 text-sm text-neutral-300" title={c.hint}>
+                  <input type="checkbox" checked={draft.capabilities.includes(c.id)} disabled={c.id === 'chat'}
+                    onChange={(e) => toggleCap(c.id, e.target.checked)} />
+                  {c.label}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
 
         <div className="max-w-md">
           <label htmlFor="al-strategy" className="mb-1.5 block text-sm font-medium text-neutral-300">Strategy</label>
@@ -404,7 +447,11 @@ function AliasEditor({
             <p className="mt-2 text-xs text-red-300">A weighted alias needs at least one step with a weight above 0.</p>
           )}
           {providers.length === 0 && !optionsLoading && (
-            <p className="mt-2 text-xs text-amber-300/90">No provider has an active key. Add one on the Provider Keys page first.</p>
+            <p className="mt-2 text-xs text-amber-300/90">
+              {kind === 'embedding'
+                ? 'No provider with an active key offers an embedding model router0 can call (Mesh API does). Add a key on the Provider Keys page first.'
+                : 'No provider has an active key. Add one on the Provider Keys page first.'}
+            </p>
           )}
         </fieldset>
 

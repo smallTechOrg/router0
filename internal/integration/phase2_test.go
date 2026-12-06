@@ -651,10 +651,23 @@ func TestPhase2_ModelsChatOnly(t *testing.T) {
 	for _, d := range list(m.json()["data"]) {
 		id := str(dig(d, "id"))
 		have[id] = true
-		for _, bad := range []string{"image", "tts", "lyria", "computer-use", "robotics", "embed", "dall-e"} {
+		for _, bad := range []string{"image", "tts", "lyria", "computer-use", "robotics", "dall-e"} {
 			if strings.Contains(id, bad) {
 				t.Fatalf("/v1/models lists non-chat model %q", id)
 			}
+		}
+		// Embedding models are listed (SMA-160) only when router0 can serve
+		// them: Mesh's, not Gemini's (no embeddings adapter).
+		if k := str(dig(d, "router0", "kind")); strings.Contains(id, "embed") != (k == "embedding") || id == "text-embedding" {
+			t.Fatalf("/v1/models entry %q has kind %q", id, k)
+		}
+	}
+	if !have["mistral-embed"] {
+		t.Fatalf("/v1/models missing Mesh embedding model: %s", m)
+	}
+	for _, d := range list(tn.e.do("GET", "/v1/models?kind=chat", tok, nil, nil).json()["data"]) {
+		if str(dig(d, "router0", "kind")) != "chat" {
+			t.Fatalf("kind=chat lists %v", d)
 		}
 	}
 	if !have["gemini-2.5-flash"] || !have["mistral-7b"] {

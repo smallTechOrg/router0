@@ -17,7 +17,7 @@ import (
 
 // Store is the read-only data the tools need. Every method is scoped to orgID.
 type Store interface {
-	// Models returns available chat models (canonical name -> providers) matching q, plus aliases.
+	// Models returns the servable chat and embedding models (canonical name -> providers) matching q, plus aliases.
 	Models(ctx context.Context, orgID, q string) ([]ModelInfo, error)
 	// Keys returns each provider key's non-secret state (never key material).
 	Keys(ctx context.Context, orgID string) ([]KeyInfo, error)
@@ -41,6 +41,7 @@ type UsageFilter struct {
 	Model    string // canonical model
 	Provider string
 	Alias    string // requested alias
+	Kind     string // request kind: chat | embedding
 }
 
 type UsageBucket struct {
@@ -117,6 +118,7 @@ type ModelReliability struct {
 
 type ModelInfo struct {
 	ID        string   `json:"id"`
+	Kind      string   `json:"kind"` // chat (POST /v1/chat/completions) | embedding (POST /v1/embeddings)
 	Providers []string `json:"providers"`
 	AliasOf   string   `json:"alias_of,omitempty"`
 	// Alias-only: how router0 routes it (strategy, capabilities, steps in order).
@@ -334,6 +336,7 @@ type filterArgs struct {
 	Model    string `json:"model"`
 	Provider string `json:"provider"`
 	Alias    string `json:"alias"`
+	Kind     string `json:"kind"`
 }
 
 func filterProps(props map[string]any) map[string]any {
@@ -341,11 +344,15 @@ func filterProps(props map[string]any) map[string]any {
 	props["model"] = map[string]any{"type": "string", "description": "Only this model, by exact canonical name as returned by list_models or group_by=model, e.g. 'gemini-4-argon'."}
 	props["provider"] = map[string]any{"type": "string", "description": "Only this provider id: 'meshapi' (Mesh API), 'anthropic', 'google' (Gemini), 'openrouter', 'groq'."}
 	props["alias"] = map[string]any{"type": "string", "description": "Only requests that asked for this model alias (see list_models)."}
+	props["kind"] = map[string]any{"type": "string", "enum": []string{"chat", "embedding"}, "description": "Only chat completions (/v1/chat/completions) or only embeddings (/v1/embeddings) requests."}
 	return props
 }
 
 func (a filterArgs) filter() (UsageFilter, error) {
-	f := UsageFilter{Token: strings.TrimSpace(a.Token), Model: strings.TrimSpace(a.Model), Provider: strings.TrimSpace(a.Provider), Alias: strings.TrimSpace(a.Alias)}
+	f := UsageFilter{Token: strings.TrimSpace(a.Token), Model: strings.TrimSpace(a.Model), Provider: strings.TrimSpace(a.Provider), Alias: strings.TrimSpace(a.Alias), Kind: strings.TrimSpace(a.Kind)}
+	if f.Kind != "" && f.Kind != "chat" && f.Kind != "embedding" {
+		return UsageFilter{}, userError("kind must be chat or embedding")
+	}
 	if len(f.Token) > maxFilterLen || len(f.Model) > maxFilterLen || len(f.Provider) > maxFilterLen || len(f.Alias) > maxFilterLen {
 		return UsageFilter{}, userError(fmt.Sprintf("token, model, provider and alias filters are at most %d characters", maxFilterLen))
 	}
@@ -382,6 +389,9 @@ func (f UsageFilter) asMap() map[string]string {
 	}
 	if f.Alias != "" {
 		m["alias"] = f.Alias
+	}
+	if f.Kind != "" {
+		m["kind"] = f.Kind
 	}
 	return m
 }
@@ -479,20 +489,26 @@ func buildTools(st Store, ln links) []tool {
 	return []tool{
 		{
 			Name: "list_models",
-			Description: "List the chat models router0 can currently serve for our org (canonical name, the providers behind it, and aliases with their routing steps and strategy). " +
+			Description: "List the models router0 can currently serve for our org: chat models (kind 'chat', POST /v1/chat/completions) and embedding models (kind 'embedding', POST /v1/embeddings), " +
+				"with canonical name, the providers behind it, and aliases with their kind, routing steps and strategy. Narrow with `kind`. " +
 				"Use for 'which models do we have / can we use X through router0'. Use router0 for LLM gateway, model access, usage, spend and credits questions; " +
 				"it knows nothing about documentation (use the docs agent) or other systems. Returns at most 200 models; narrow with `query`." + linkNote + " (Catalog page.)",
 			InputSchema: obj(map[string]any{
 				"query": map[string]any{"type": "string", "description": "Case-insensitive substring of the model name, e.g. 'claude' or 'llama'."},
+				"kind":  map[string]any{"type": "string", "enum": []string{"chat", "embedding"}, "description": "Only chat or only embedding models and aliases (default: both)."},
 				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": maxModels, "description": "Max models to return (default 50)."},
 			}),
 			Run: func(ctx context.Context, org string, raw json.RawMessage) (any, error) {
 				var a struct {
 					Query string `json:"query"`
+					Kind  string `json:"kind"`
 					Limit int    `json:"limit"`
 				}
 				if err := decode(raw, &a); err != nil {
 					return nil, err
+				}
+				if a.Kind != "" && a.Kind != "chat" && a.Kind != "embedding" {
+					return nil, userError("kind must be chat or embedding")
 				}
 				if a.Limit == 0 {
 					a.Limit = 50
@@ -503,6 +519,15 @@ func buildTools(st Store, ln links) []tool {
 				ms, err := st.Models(ctx, org, strings.TrimSpace(a.Query))
 				if err != nil {
 					return nil, failed("list_models", err)
+				}
+				if a.Kind != "" {
+					kept := ms[:0]
+					for _, m := range ms {
+						if m.Kind == a.Kind {
+							kept = append(kept, m)
+						}
+					}
+					ms = kept
 				}
 				sort.SliceStable(ms, func(i, j int) bool { return ms[i].ID < ms[j].ID })
 				total := len(ms)
@@ -591,9 +616,9 @@ func buildTools(st Store, ln links) []tool {
 		},
 		{
 			Name: "get_usage",
-			Description: "Usage and estimated spend (USD) from router0's request log for a period, grouped by model, service token NAME (which app/agent called; never token values), provider or alias. " +
+			Description: "Usage and estimated spend (USD) from router0's request log for a period, grouped by model, service token NAME (which app/agent called; never token values), provider, alias or kind (chat vs embedding requests). " +
 				"Returns request/error counts, input/output tokens, estimated cost and `unpriced_requests` per group plus totals, top groups by cost (max 100). " +
-				"Time window: a named `period` ('7d' = this week, 'yesterday', 'this_month', ...), or a custom `from`/`to` range (max 92 days). Narrow with `token`, `model`, `provider` or `alias`; " +
+				"Time window: a named `period` ('7d' = this week, 'yesterday', 'this_month', ...), or a custom `from`/`to` range (max 92 days). Narrow with `token`, `model`, `provider`, `alias` or `kind`; " +
 				"e.g. 'what did sales0 spend this week?' = token='sales0', period='7d' (group_by=model shows it per model). " +
 				"Use for 'how much did we spend on X', 'which model/app costs most', 'what did app Y spend last week', 'how many requests this week'. " +
 				"For a per-day or per-hour trend use get_usage_timeseries. Costs are router0's estimates (provider-reported cost, else the provider's list price, else router0's price table), not provider invoices; " +
@@ -601,8 +626,8 @@ func buildTools(st Store, ln links) []tool {
 				linkNote + " (Costs page; with group_by=token also `tokens_url`, the Service tokens page.)",
 			InputSchema: obj(filterProps(windowProps(map[string]any{
 				"group_by": map[string]any{
-					"type": "string", "enum": []string{"model", "token", "provider", "alias"},
-					"description": "How to group rows. Default model. 'token' groups by service-token name (one per calling app).",
+					"type": "string", "enum": []string{"model", "token", "provider", "alias", "kind"},
+					"description": "How to group rows. Default model. 'token' groups by service-token name (one per calling app); 'kind' splits chat from embedding requests.",
 				},
 				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": maxUsageRow, "description": "Max groups (default 20)."},
 			}))),
@@ -625,8 +650,8 @@ func buildTools(st Store, ln links) []tool {
 				if a.Limit < 1 || a.Limit > maxUsageRow {
 					return nil, userError(fmt.Sprintf("limit must be between 1 and %d", maxUsageRow))
 				}
-				if a.GroupBy != "model" && a.GroupBy != "token" && a.GroupBy != "provider" && a.GroupBy != "alias" {
-					return nil, userError("group_by must be one of: model, token, provider, alias")
+				if a.GroupBy != "model" && a.GroupBy != "token" && a.GroupBy != "provider" && a.GroupBy != "alias" && a.GroupBy != "kind" {
+					return nil, userError("group_by must be one of: model, token, provider, alias, kind")
 				}
 				f, err := a.filter()
 				if err != nil {
@@ -659,7 +684,7 @@ func buildTools(st Store, ln links) []tool {
 			Description: "Usage and estimated spend (USD) over time from router0's request log: one row per UTC day, or per hour for short ranges, oldest first, " +
 				"each with request/error counts, input/output tokens and estimated cost, plus totals. Empty buckets are included as zeros. " +
 				"Time window: a named `period` or a custom `from`/`to` range (max 92 days). `bucket` is auto by default (hourly up to 48 hours, else daily); " +
-				"hourly is allowed up to 7 days, so at most 169 hourly or 93 daily rows. Narrow with `token` (service-token/app name), `model`, `provider` or `alias`. " +
+				"hourly is allowed up to 7 days, so at most 169 hourly or 93 daily rows. Narrow with `token` (service-token/app name), `model`, `provider`, `alias` or `kind`. " +
 				"Use for 'how did spend change day by day', 'when did the spike happen', 'requests per hour today', 'daily spend of app X this month'. " +
 				"For a breakdown by model/app/provider use get_usage. Costs are router0's estimates, not provider invoices." + linkNote + " (Costs page.)",
 			InputSchema: obj(filterProps(windowProps(map[string]any{

@@ -40,15 +40,21 @@ type provModel struct {
 	ProviderModelID string `json:"provider_model_id"`
 }
 
-// ListModels handles GET /v1/models: available chat canonical models plus the
-// org's aliases (router0.alias_of), alphabetical.
+// ListModels handles GET /v1/models: available chat and embedding canonical
+// models plus the org's aliases (router0.alias_of), alphabetical. Each entry's
+// router0.kind is "chat" or "embedding"; ?kind=chat|embedding lists one kind.
 func (h *CatalogHandler) ListModels(w http.ResponseWriter, r *http.Request) {
 	org := h.orgID(r)
 	if org == "" {
 		writeError(w, http.StatusUnauthorized, "authentication_error", "invalid_token", "authentication required")
 		return
 	}
-	rows, err := h.repo.List(r.Context(), org, "", catalog.KindChat, true)
+	kind := r.URL.Query().Get("kind")
+	if kind != "" && kind != catalog.KindChat && kind != catalog.KindEmbedding {
+		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_kind", "kind must be chat or embedding")
+		return
+	}
+	rows, err := h.repo.Servable(r.Context(), org, "", kind)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "server_error", "internal_error", "failed to list models")
 		return
@@ -67,24 +73,32 @@ func (h *CatalogHandler) ListModels(w http.ResponseWriter, r *http.Request) {
 	}
 	data := []item{}
 	idx := map[string]int{}
-	provs := map[string][]provModel{}
+	// provs is keyed by kind and canonical model: an alias step only matches
+	// models of the alias's kind. A name that is both a chat and an embedding
+	// model is listed once, as chat.
+	provs := map[[2]string][]provModel{}
 	for _, row := range rows {
-		key := row.Canonical
-		if _, ok := idx[key]; !ok {
-			idx[key] = len(data)
+		k := row.Kind
+		if k == "" {
+			k = catalog.KindChat
+		}
+		key := [2]string{k, row.Canonical}
+		if _, ok := idx[row.Canonical]; !ok { // chat rows come first
+			idx[row.Canonical] = len(data)
 			data = append(data, item{ID: row.Canonical, Object: "model", Created: row.LastSeenAt.Unix(), OwnedBy: "router0",
-				Router0: map[string]any{"kind": catalog.KindChat}})
+				Router0: map[string]any{"kind": k}})
 		}
 		provs[key] = append(provs[key], provModel{row.Provider, row.ProviderModelID})
 	}
 	for i := range data {
-		data[i].Router0["providers"] = provs[data[i].ID]
+		data[i].Router0["providers"] = provs[[2]string{data[i].Router0["kind"].(string), data[i].ID}]
 	}
 	// Aliases with at least one currently servable step; the real model wins
 	// on a name clash. alias_of is the first servable step's model.
 	stepModels := map[string][]string{}
 	for _, a := range aliases {
-		if _, clash := idx[a.Alias]; clash || a.EmbeddingOnly() {
+		ak := a.Kind()
+		if _, clash := idx[a.Alias]; clash || (kind != "" && ak != kind) {
 			continue
 		}
 		target := ""
@@ -100,7 +114,7 @@ func (h *CatalogHandler) ListModels(w http.ResponseWriter, r *http.Request) {
 			if target != "" {
 				continue
 			}
-			for _, pm := range provs[st.Model] {
+			for _, pm := range provs[[2]string{ak, st.Model}] {
 				if st.Provider == "" || pm.Provider == st.Provider {
 					target = st.Model
 					break
@@ -112,7 +126,7 @@ func (h *CatalogHandler) ListModels(w http.ResponseWriter, r *http.Request) {
 		}
 		stepModels[a.Alias] = models
 		data = append(data, item{ID: a.Alias, Object: "model", Created: a.CreatedAt.Unix(), OwnedBy: "router0",
-			Router0: map[string]any{"kind": catalog.KindChat, "alias_of": target,
+			Router0: map[string]any{"kind": ak, "alias_of": target,
 				"alias": map[string]any{"strategy": a.Strategy, "capabilities": a.Capabilities, "steps": steps}}})
 	}
 	if h.allows != nil {

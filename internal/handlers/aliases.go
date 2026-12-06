@@ -294,8 +294,8 @@ func (h *AliasesHandler) Delete(w http.ResponseWriter, r *http.Request) {
 }
 
 // ProviderModels handles GET /api/catalog/providers: per provider with an
-// active key, its chat models with capability flags (true / false / null =
-// unknown), plus the strategies and capabilities an alias can use.
+// active key, its chat and embedding models (kind) with capability flags
+// (true / false / null = unknown), plus the strategies and capabilities an alias can use.
 func (h *AliasesHandler) ProviderModels(w http.ResponseWriter, r *http.Request) {
 	org := h.org(w, r)
 	if org == "" {
@@ -307,6 +307,7 @@ func (h *AliasesHandler) ProviderModels(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	type modelOut struct {
+		Kind            string           `json:"kind"` // chat | embedding
 		Model           string           `json:"model"`
 		ProviderModelID string           `json:"provider_model_id"`
 		Available       bool             `json:"available"`
@@ -320,7 +321,7 @@ func (h *AliasesHandler) ProviderModels(w http.ResponseWriter, r *http.Request) 
 	for _, p := range provs {
 		po := provOut{Provider: p, Models: []modelOut{}}
 		for _, m := range byProv[p] {
-			po.Models = append(po.Models, modelOut{Model: m.Canonical, ProviderModelID: m.ProviderModelID, Available: m.Available,
+			po.Models = append(po.Models, modelOut{Kind: m.Kind, Model: m.Canonical, ProviderModelID: m.ProviderModelID, Available: m.Available,
 				Capabilities: map[string]*bool{catalog.CapVision: m.Caps.Vision, catalog.CapTools: m.Caps.Tools, catalog.CapJSON: m.Caps.JSON}})
 		}
 		out = append(out, po)

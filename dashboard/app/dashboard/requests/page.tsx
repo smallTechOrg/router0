@@ -17,6 +17,7 @@ export default function RequestsPage() {
   const [status, setStatus] = useState<'' | 'success' | 'error'>('');
   const [model, setModel] = useState('');
   const [alias, setAlias] = useState('');
+  const [kind, setKind] = useState<'' | 'chat' | 'embedding'>('');
   const [tokenId, setTokenId] = useState('');
   const [auto, setAuto] = useState(false);
 
@@ -36,12 +37,12 @@ export default function RequestsPage() {
     if (!token) return;
     if (!silent) setLoading(true);
     try {
-      const r = await listRequests(token, { limit: PAGE, status, model: model.trim(), alias: alias.trim(), token_id: tokenId });
+      const r = await listRequests(token, { limit: PAGE, status, model: model.trim(), alias: alias.trim(), kind, token_id: tokenId });
       setRows(r.requests);
       setNext(r.next_before ?? null);
       setError('');
     } catch (e) { handle(e); } finally { setLoading(false); }
-  }, [token, status, model, alias, tokenId, handle]);
+  }, [token, status, model, alias, kind, tokenId, handle]);
 
   // Debounce so typing in the model filter does not fire a request per keystroke.
   useEffect(() => {
@@ -59,7 +60,7 @@ export default function RequestsPage() {
     if (!token || !next) return;
     setMore(true);
     try {
-      const r = await listRequests(token, { limit: PAGE, before: next, status, model: model.trim(), alias: alias.trim(), token_id: tokenId });
+      const r = await listRequests(token, { limit: PAGE, before: next, status, model: model.trim(), alias: alias.trim(), kind, token_id: tokenId });
       setRows((prev) => [...prev, ...r.requests]);
       setNext(r.next_before ?? null);
     } catch (e) { handle(e); } finally { setMore(false); }
@@ -89,6 +90,14 @@ export default function RequestsPage() {
           <div>
             <label htmlFor="f-alias" className="mb-1 block text-xs text-neutral-400">Alias</label>
             <input id="f-alias" className={inputCls} value={alias} onChange={(e) => setAlias(e.target.value)} placeholder="smart-chat" />
+          </div>
+          <div>
+            <label htmlFor="f-kind" className="mb-1 block text-xs text-neutral-400">Kind</label>
+            <select id="f-kind" className={inputCls} value={kind} onChange={(e) => setKind(e.target.value as '' | 'chat' | 'embedding')}>
+              <option value="">All</option>
+              <option value="chat">Chat</option>
+              <option value="embedding">Embeddings</option>
+            </select>
           </div>
           <div>
             <label htmlFor="f-token" className="mb-1 block text-xs text-neutral-400">Token</label>
@@ -129,7 +138,10 @@ export default function RequestsPage() {
                         {fmtTime(r.created_at)}
                       </td>
                       <td className={tdCls}>{r.token_name || '—'}</td>
-                      <td className={`${tdCls} font-mono text-xs`}>{r.canonical_model || '—'}</td>
+                      <td className={`${tdCls} font-mono text-xs`}>
+                        {r.canonical_model || '—'}
+                        {r.kind === 'embedding' && <span className="ml-1.5 rounded bg-sky-900/60 px-1.5 py-0.5 font-sans text-sky-200">embeddings</span>}
+                      </td>
                       <td className={`${tdCls} whitespace-nowrap font-mono text-xs`}>
                         {r.alias ? (
                           <span title={r.alias_step != null ? `Served by step ${r.alias_step}` : 'No step served it'}>

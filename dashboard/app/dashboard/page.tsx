@@ -14,9 +14,17 @@ const snippetFor = (base: string) => `curl ${base}/chat/completions \\
   -H "Content-Type: application/json" \\
   -d '{"model":"llama-3.3-70b","messages":[{"role":"user","content":"hi"}]}'`;
 
+// Embeddings: an embedding model from GET /v1/models (router0.kind "embedding") or an embedding alias.
+const embedSnippetFor = (base: string) => `curl ${base}/embeddings \\
+  -H "Authorization: Bearer r0-sk-..." \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"openai/text-embedding-3-small","input":["first text","second text"]}'`;
+
 export default function OverviewPage() {
   const { token, me, meError } = useAuth();
-  const snippet = snippetFor(useApiBase());
+  const apiBase = useApiBase();
+  const snippet = snippetFor(apiBase);
+  const embedSnippet = embedSnippetFor(apiBase);
   const tokens = useLoader((t) => listTokens(t), token);
   const keys = useLoader((t) => listKeys(t), token);
   const stats = useLoader((t) => getAnalytics(t, { range: '7d', group_by: 'token' }), token);
@@ -70,6 +78,14 @@ export default function OverviewPage() {
 
       <Card title="Quick start" actions={<CopyButton text={snippet} />}>
         <pre className="overflow-x-auto px-5 py-4 text-xs text-neutral-300"><code>{snippet}</code></pre>
+      </Card>
+      <Card title="Quick start: embeddings" actions={<CopyButton text={embedSnippet} />}>
+        <pre className="overflow-x-auto px-5 py-4 text-xs text-neutral-300"><code>{embedSnippet}</code></pre>
+        <p className="px-5 pb-4 text-xs text-neutral-500">
+          OpenAI-compatible: <code>input</code> is a string or an array; optional <code>dimensions</code> and <code>encoding_format</code> (float or base64).
+          Embedding models are listed by <code>GET /v1/models</code> with <code>router0.kind</code> &quot;embedding&quot;; embedding aliases are set up on the{' '}
+          <Link className="text-indigo-400 hover:text-indigo-300" href="/dashboard/aliases">Aliases</Link> page.
+        </p>
       </Card>
     </div>
   );

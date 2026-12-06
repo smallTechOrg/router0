@@ -76,7 +76,7 @@ func TestNormalizeCapabilities(t *testing.T) {
 		{nil, []string{"chat"}},
 		{[]string{"tools", "Vision", "tools"}, []string{"chat", "vision", "tools"}},
 		{[]string{"embedding"}, []string{"embedding"}},
-		{[]string{"embedding", "chat", "json"}, []string{"chat", "json", "embedding"}},
+		{[]string{" Embedding ", "embedding"}, []string{"embedding"}},
 	}
 	for _, c := range cases {
 		got, err := NormalizeCapabilities(c.in)
@@ -87,6 +87,12 @@ func TestNormalizeCapabilities(t *testing.T) {
 	var ae *AliasError
 	if _, err := NormalizeCapabilities([]string{"audio"}); !errors.As(err, &ae) || ae.Code != "invalid_capabilities" {
 		t.Fatalf("audio: %v", err)
+	}
+	// An alias serves either chat completions or embeddings (SMA-160).
+	for _, mixed := range [][]string{{"embedding", "chat"}, {"embedding", "json"}, {"vision", "embedding"}} {
+		if _, err := NormalizeCapabilities(mixed); !errors.As(err, &ae) || ae.Code != "invalid_capabilities" {
+			t.Fatalf("%v: %v", mixed, err)
+		}
 	}
 	a := Alias{Capabilities: []string{"embedding"}}
 	if !a.EmbeddingOnly() || a.Declares("chat") {

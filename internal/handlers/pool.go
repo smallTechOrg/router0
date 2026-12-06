@@ -55,6 +55,7 @@ type requestItem struct {
 	CostSource       *string      `json:"cost_source"` // provider | catalog | table | unknown (unpriced); null = nothing to price
 	TTFTMs           *int         `json:"ttft_ms"`     // streamed requests: ms to the first token
 	AttemptCount     int          `json:"attempt_count"`
+	Kind             string       `json:"kind"`       // chat | embedding (the endpoint used)
 	Alias            *string      `json:"alias"`      // requested alias (null = plain model)
 	AliasStep        *int         `json:"alias_step"` // alias step that served (null = none)
 	Trail            []trailEntry `json:"trail"`
@@ -65,6 +66,7 @@ type requestFilter struct {
 	Alias    string
 	Provider string
 	Status   string
+	Kind     string // chat | embedding
 	TokenID  string
 	Since    *time.Time // created_at >= Since
 	Until    *time.Time // created_at < Until
@@ -85,7 +87,7 @@ SELECT rm.zer0_request_id, rm.created_at, st.name,
        COALESCE(rm.canonical_model, rm.model), rm.provider, rm.model, rm.provider_key_label,
        rm.status, rm.http_status::int, rm.error_code, rm.stream,
        rm.latency_ms, rm.input_tokens, rm.output_tokens, rm.estimated_cost_usd::float8,
-       rm.attempt_count::int, rm.alias, rm.alias_step::int, rm.cost_source, rm.ttft_ms
+       rm.attempt_count::int, rm.alias, rm.alias_step::int, rm.cost_source, rm.ttft_ms, rm.kind
 FROM request_metadata rm
 LEFT JOIN service_tokens st ON st.id = rm.service_token_id AND st.org_id = rm.org_id
 `
@@ -99,7 +101,7 @@ func scanRequests(rows pgx.Rows) ([]requestItem, error) {
 		var rid *string
 		if err := rows.Scan(&rid, &created, &it.TokenName, &it.CanonicalModel, &it.Provider,
 			&it.ProviderModelID, &it.KeyLabel, &it.Status, &it.HTTPStatus, &it.ErrorCode, &it.Stream,
-			&it.LatencyMs, &it.InputTokens, &it.OutputTokens, &it.EstimatedCostUSD, &it.AttemptCount, &it.Alias, &it.AliasStep, &it.CostSource, &it.TTFTMs); err != nil {
+			&it.LatencyMs, &it.InputTokens, &it.OutputTokens, &it.EstimatedCostUSD, &it.AttemptCount, &it.Alias, &it.AliasStep, &it.CostSource, &it.TTFTMs, &it.Kind); err != nil {
 			return nil, err
 		}
 		if rid != nil {
@@ -176,6 +178,9 @@ func listRequests(ctx context.Context, db pgQuerier, orgID string, f requestFilt
 	}
 	if f.Status != "" {
 		add("rm.status = $N", f.Status)
+	}
+	if f.Kind != "" {
+		add("rm.kind = $N", f.Kind)
 	}
 	if f.TokenID != "" {
 		add("rm.service_token_id = $N::uuid", f.TokenID)
@@ -268,6 +273,7 @@ func (h *RequestLogHandler) ListRequests(w http.ResponseWriter, r *http.Request)
 		Alias:    q.Get("alias"),
 		Provider: q.Get("provider"),
 		Status:   q.Get("status"),
+		Kind:     q.Get("kind"),
 		TokenID:  q.Get("token_id"),
 		Limit:    50,
 	}
@@ -279,6 +285,10 @@ func (h *RequestLogHandler) ListRequests(w http.ResponseWriter, r *http.Request)
 	}
 	if f.Status != "" && f.Status != "success" && f.Status != "error" {
 		bad("status must be success or error")
+		return
+	}
+	if f.Kind != "" && f.Kind != "chat" && f.Kind != "embedding" {
+		bad("kind must be chat or embedding")
 		return
 	}
 	if f.TokenID != "" && !isUUID(f.TokenID) {

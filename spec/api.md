@@ -76,10 +76,10 @@ For an alias request, `model` in the body and `X-Router0-Canonical-Model` are th
 | HTTP | `type` | `code` | When |
 |------|--------|--------|------|
 | 400 | `invalid_request_error` | `invalid_json`, `missing_model`, `unsupported_content`, `invalid_image`, `invalid_provider_override` | Request rejected before routing |
-| 400 | `invalid_request_error` | `capability_not_supported` (`param: "model"`) | The request needs a capability (vision: an `image_url` part; tools: `tools`/`functions`; json: `response_format` `json_object`/`json_schema`) that the requested alias does not declare, or the alias is embedding-only. No provider is called. Plain model names are never refused this way. |
+| 400 | `invalid_request_error` | `capability_not_supported` (`param: "model"`) | The request needs a capability (vision: an `image_url` part; tools: `tools`/`functions`; json: `response_format` `json_object`/`json_schema`) that the requested alias does not declare, or the alias is an embedding alias (use `POST /v1/embeddings`). No provider is called. Plain model names are never refused this way. |
 | 413 | `invalid_request_error` | `request_too_large` | Body over 20 MiB; rejected before routing |
 | 401 | `authentication_error` | `invalid_api_key` | Missing, unknown, or revoked service token |
-| 404 | `invalid_request_error` | `model_not_found` (`param: "model"`) | No org provider (after header filter) offers the model, or every attempted provider answered "model not found". For an alias: no step has a candidate left (message names the alias, e.g. "No step of the alias 'x' has a model that supports vision.") |
+| 404 | `invalid_request_error` | `model_not_found` (`param: "model"`) | No org provider (after header filter) offers the model, or every attempted provider answered "model not found". For an alias: no step has a candidate left (message names the alias, e.g. "No step of the alias 'x' has a model that supports vision.") A model that exists only as another kind says so ("The model 'x' is not a chat model (embedding models are served by POST /v1/embeddings).") |
 | 402 | `insufficient_credits` | `insufficient_credits` | No candidate rate-limited, and at least one candidate out of credits / budget |
 | 429 | `rate_limit_error` | `rate_limited` | At least one candidate rate-limited (attempted or in cooldown). `Retry-After` = soonest cooldown end, seconds, ≥ 1 |
 | 400 | `invalid_request_error` | `upstream_rejected_request` | Every attempt was rejected as a bad request (provider 400/422); `message` carries the first provider's error message |
@@ -99,21 +99,52 @@ X-Router0-Request-Id: r0-3f9c…
     {"provider":"openrouter","key":"or-main","outcome":"error","class":"rate_limit","retry_after_s":60}]}}}
 ```
 
-### `GET /v1/models` — Phase 1
+### `POST /v1/embeddings` — SMA-160
 
-Lists the caller org's catalog, one entry per canonical **chat** model that is available on at least one provider the org has an active key for. Models of other kinds (image, audio/TTS/music/transcription, embedding, computer-use/robotics/guard and similar) are never listed (Phase 2 classification: model-catalog.md › Model kinds; Phase 1 already skips Groq whisper/tts/guard and `embed` ids). Every entry has `"kind":"chat"`.
+OpenAI-compatible embeddings, routed exactly like chat completions: the same service-token auth, `X-Router0-Providers` override, token budgets (`402 token_budget_exceeded`), model allowlists (`403 model_not_allowed`), provider priority, key order, cooldowns, failover (max attempts), error classes and precedence, request log, cost estimate and `X-Router0-*` response headers (`X-Router0-Latency-Ms` is the total). There is no streaming.
+
+Body:
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `model` | yes | An **embedding** model (canonical name or provider-specific id, e.g. `text-embedding-3-small` or `openai/text-embedding-3-small`) or an embedding alias. `GET /v1/models` lists them with `router0.kind = "embedding"`. Vectors from different models are not comparable: prefer the provider-specific id, which always resolves to exactly that model. |
+| `input` | yes | A non-empty string, an array of non-empty strings, an array of token ids, or an array of non-empty token-id arrays. At most 2048 items. Forwarded unchanged. |
+| `dimensions` | no | Positive integer, forwarded; only models that support truncation honour it (others answer 400, `upstream_rejected_request`). |
+| `encoding_format` | no | `float` (default) or `base64` (little-endian float32s, as OpenAI). router0 converts if a provider ignores it. |
+| `user` | no | Forwarded. |
+
+Other fields are ignored. Validation failures are `400 invalid_request_error` with code `invalid_parameter` and `param` = the field (`missing_model` for a missing model, `invalid_json`, `413 request_too_large` over 20 MiB), before routing and not logged (as for chat).
+
+**Success — 200**
+
+```json
+{"object":"list","model":"text-embedding-3-small",
+ "data":[{"object":"embedding","index":0,"embedding":[0.0123,-0.0456,…]},
+         {"object":"embedding","index":1,"embedding":[…]}],
+ "usage":{"prompt_tokens":8,"total_tokens":8}}
+```
+
+`data` is in input order (`index` 0..n-1); `model` is the canonical model (for an alias, the serving step's model). A provider answer with a different number of vectors than inputs is treated as a transient failure and the plan moves on.
+
+**Routing.** A plain name resolves with `kind = embedding` (`CatalogResolver.ResolveKind` / `ResolveModelKind`), on providers that have an embeddings adapter (`providers.Embedder`): today **Mesh API** (`POST {MESHAPI_BASE_URL}/embeddings`, OpenAI-compatible, `X-Mesh-Version` pinned). Providers without one are left out of the plan; a model offered only by them gets `404 model_not_found`. A chat model gets `404 model_not_found` ("The model 'x' is not an embedding model …"). An alias must be an embedding alias (`capabilities: ["embedding"]`); a chat alias gets `400 capability_not_supported` ("The alias 'x' is a chat alias; it cannot serve embeddings …"). Embedding aliases use their steps and strategy like chat aliases, including `X-Router0-Alias` / `X-Router0-Alias-Step`.
+
+**Logging and cost.** One request-log row with `kind = 'embedding'`, `input_tokens` = `usage.prompt_tokens`, `output_tokens` = 0 and the cost estimate (provider-reported cost, else the catalog's input price, else the built-in table, else `unknown`), like chat.
+
+### `GET /v1/models` — Phase 1 (SMA-160: embedding models)
+
+Lists the caller org's catalog, one entry per canonical model that router0 can serve and that is available on at least one provider the org has an active key for: **chat** models (`router0.kind = "chat"`) and, since SMA-160, **embedding** models on providers with an embeddings adapter (`router0.kind = "embedding"`). `?kind=chat` or `?kind=embedding` lists one kind (`400 invalid_kind` otherwise). Image, audio/TTS/music/transcription, computer-use/robotics/guard and similar models are never listed (model-catalog.md › Model kinds). A name that is both a chat and an embedding model is listed once, as chat.
 
 ```json
 {"object":"list","data":[
   {"id":"llama-3.3-70b","object":"model","created":1763640000,"owned_by":"router0",
    "router0":{"kind":"chat","providers":[
      {"provider":"groq","provider_model_id":"llama-3.3-70b-versatile"},
-     {"provider":"openrouter","provider_model_id":"meta-llama/llama-3.3-70b-instruct"}]}}]}
+     {"provider":"openrouter","provider_model_id":"meta-llama/llama-3.3-70b-instruct"}]}},
+  {"id":"text-embedding-3-small","object":"model","created":1763640000,"owned_by":"router0",
+   "router0":{"kind":"embedding","providers":[{"provider":"meshapi","provider_model_id":"openai/text-embedding-3-small"}]}}]}
 ```
 
-Phase 2 adds org aliases as extra entries with `"router0":{"alias_of":"claude-sonnet-5-5"}`. Since SMA-129 an alias is listed when at least one of its steps is servable; `alias_of` is the first servable step's model, and `router0.alias` = `{"strategy","capabilities","steps":[{"provider"|null,"model","weight"}]}`. Embedding-only aliases are not listed. With a token allowlist, an alias is listed when its name, or every one of its step models, is allowed.
-
-`/v1/embeddings` is not served in any phase (out of scope; roadmap.md). A request to it returns the router's standard `404`.
+Phase 2 adds org aliases as extra entries with `"router0":{"alias_of":"claude-sonnet-5-5"}`. Since SMA-129 an alias is listed when at least one of its steps is servable; `alias_of` is the first servable step's model, and `router0.alias` = `{"strategy","capabilities","steps":[{"provider"|null,"model","weight"}]}`. An alias's `router0.kind` is `embedding` for an embedding alias (its steps are matched against embedding models), else `chat`. With a token allowlist, an alias is listed when its name, or every one of its step models, is allowed.
 
 ---
 
@@ -248,7 +279,7 @@ Body:
  "refreshes":[{"provider":"groq","last_refreshed_at":"…","last_status":"ok","model_count":21}],
  "aliases":[]}
 ```
-Query `?q=llama` filters canonical names by substring; (P2) `?kind=chat|image|audio|embedding|other` filters by model kind (default: all kinds, so the dashboard can show and filter them; `/v1/models` is always chat-only). `kind` is one of those five values; `embedding` exists only as a filtered-out kind.
+Query `?q=llama` filters canonical names by substring; (P2) `?kind=chat|image|audio|embedding|other` filters by model kind (default: all kinds, so the dashboard can show and filter them; `/v1/models` lists only the servable kinds, chat and embedding). `kind` is one of those five values.
 
 ### `POST /api/catalog/refresh` (owner/admin) — Phase 1
 
@@ -269,6 +300,8 @@ Alias object:
 
 `provider: null` = any provider in the org's order. `canonical_model` is the first step's model (kept for older clients).
 
+An alias is a **chat alias** (capabilities from `chat`, `vision`, `tools`, `json`; `chat` is always added) or, since SMA-160, an **embedding alias** (`capabilities: ["embedding"]`, served by `POST /v1/embeddings`). `embedding` cannot be combined with the others (`422 invalid_capabilities`). A chat alias's steps must be chat models and an embedding alias's steps embedding models on a provider router0 can call for embeddings (`422 model_not_offered` naming the kind, e.g. "… (\"llama-3.3-70b\" is not an embedding model; …)"; a pinned provider without an embeddings adapter is `422 capability_not_supported`). An alias name may not equal a chat or an embedding model (`alias_shadows_model`).
+
 - `GET /api/aliases` → `{"aliases":[alias…]}` ordered by name.
 - `GET /api/aliases/{alias}` → alias, or 404 `alias_not_found`.
 - `POST /api/aliases` (owner/admin) body `{"alias","description"?,"capabilities"?,"strategy"?,"steps":[{"provider"?,"model","weight"?}]}` → 201 alias plus `"warnings":[…]`. Defaults: capabilities `["chat"]`, strategy `ordered`, weight 1. The legacy body `{"alias","canonical_model"}` (no `steps`) still creates a single any-provider step; its target need not exist yet.
@@ -279,12 +312,14 @@ Errors: `400 invalid_body`; `409 alias_conflict`; `422` with code `invalid_alias
 
 ### `GET /api/catalog/providers` — SMA-129
 
-The alias editor's pickers: every provider with an active key in the org, with its chat models (one per canonical model) and their capability flags (`true`, `false`, `null` = unknown), plus the strategies and capabilities an alias can use.
+The alias editor's pickers: every provider with an active key in the org, with its chat models and (SMA-160) its embedding models when router0 can call the provider for embeddings (one per kind and canonical model; `kind` = `chat` | `embedding`, chat first) and their capability flags (`true`, `false`, `null` = unknown), plus the strategies and capabilities an alias can use.
 
 ```json
 {"providers":[{"provider":"meshapi","models":[
-   {"model":"claude-haiku-5-5","provider_model_id":"anthropic/claude-haiku-5.5","available":true,
-    "capabilities":{"vision":true,"tools":true,"json":null}}]}],
+   {"kind":"chat","model":"claude-haiku-5-5","provider_model_id":"anthropic/claude-haiku-5.5","available":true,
+    "capabilities":{"vision":true,"tools":true,"json":null}},
+   {"kind":"embedding","model":"text-embedding-3-small","provider_model_id":"openai/text-embedding-3-small","available":true,
+    "capabilities":{"vision":null,"tools":null,"json":null}}]}],
  "strategies":["ordered","round_robin","weighted"],
  "capabilities":["chat","vision","tools","json","embedding"]}
 ```
@@ -295,7 +330,9 @@ The alias editor's pickers: every provider with an active key in the org, with i
 
 ### `GET /api/requests`
 
-Query: `limit` (default 50, max 200), `before` (RFC3339 cursor on `created_at`), `status` (`success|error`), `model` (canonical), `alias` (SMA-129), `token_id`.
+Query: `limit` (default 50, max 200), `before` (RFC3339 cursor on `created_at`), `status` (`success|error`), `kind` (`chat|embedding`, SMA-160), `model` (canonical), `alias` (SMA-129), `token_id`.
+
+Each request has `kind`: `chat` (`/v1/chat/completions`) or `embedding` (`/v1/embeddings`).
 
 Each request has `alias` (the requested alias, `null` for a plain model) and `alias_step` (the step that served it, `null` if none); each trail entry of an alias request has `alias_step`.
 
@@ -320,20 +357,20 @@ Each `costs` row also has `unpriced_requests` (requests with tokens but no known
 
 ## Analytics — SMA-159 (any org member; read only)
 
-Same queries as the MCP usage, reliability and latency tools (`internal/analytics`). Window: `range` = `24h` | `7d` (default) | `30d`, or `from` (+ optional `to`; RFC 3339 or `YYYY-MM-DD`, a date-only `to` includes that day; max 92 days). Filters: `token_id`, `model` (canonical), `provider` (serving provider; the attempt's provider for attempt lists), `alias`. Buckets are UTC hours for spans up to 48 h, else days. Cost counts successful requests; `unpriced_requests` counts requests with tokens but no price (missing, not $0). 400 `invalid_parameter` for a bad window or filter.
+Same queries as the MCP usage, reliability and latency tools (`internal/analytics`). Window: `range` = `24h` | `7d` (default) | `30d`, or `from` (+ optional `to`; RFC 3339 or `YYYY-MM-DD`, a date-only `to` includes that day; max 92 days). Filters: `token_id`, `model` (canonical), `provider` (serving provider; the attempt's provider for attempt lists), `alias`, `kind` (`chat` | `embedding`, SMA-160). Buckets are UTC hours for spans up to 48 h, else days. Cost counts successful requests; `unpriced_requests` counts requests with tokens but no price (missing, not $0). 400 `invalid_parameter` for a bad window or filter.
 
 A **stats** object: `key` (group rows), `requests`, `errors`, `error_rate`, `input_tokens`, `output_tokens`, `estimated_cost_usd`, `unpriced_requests`, `failover_requests` (`attempt_count > 1`), `recovered_by_failover`, `latency_ms` {`p50`, `p95`} (successful requests), `ttft_ms` {`p50`, `p95`} (successful streamed requests), `streamed_requests`.
 
 ### `GET /api/analytics`
 
-Query: window, filters, `group_by` (`token` | `model` | `provider` | `alias`; default `model`) for `series_by_group`.
+Query: window, filters, `group_by` (`token` | `model` | `provider` | `alias` | `kind`; default `model`) for `series_by_group`.
 
 ```json
 {"range":"7d","from":"…","to":"…","bucket":"day","group_by":"token","filters":{},
  "totals":{stats}, "month":{"month":"2026-12","spend_usd":12.3,"projected_usd":61.9,"days_elapsed":6.2,"days_in_month":31,"unpriced_requests":0,"method":"…"},
  "series":[{"start":"…","requests":…,"errors":…,"input_tokens":…,"output_tokens":…,"estimated_cost_usd":…,"unpriced_requests":…,"failover_requests":…}],
  "series_by_group":[{"start":"…","key":"sales0-2026-12", …}],
- "breakdown":{"token":[stats],"model":[stats],"provider":[stats],"alias":[stats]},
+ "breakdown":{"token":[stats],"model":[stats],"provider":[stats],"alias":[stats],"kind":[stats]},
  "latency":[stats keyed "<model> @ <provider>"],
  "failures":[{"provider":"anthropic","model":"claude-haiku-5-5","outcome":"error","error_type":"rate_limit","http_status":429,"provider_error_code":"rate_limit_error","count":3,"requests":3,"recovered":3,"last_at":"…"}],
  "final_errors":[{"error_code":"rate_limited","http_status":429,"count":1}],
@@ -375,14 +412,14 @@ Every read tool has `annotations.readOnlyHint: true` and an `inputSchema`; resul
 
 **Time window** (`get_usage`, `get_usage_timeseries`, `get_reliability`, `get_latency`): either `period` (`today`, `yesterday`, `7d`, `30d`, `this_month`, `last_month`; `today`/`yesterday` are UTC days) or a custom range `from` + optional `to` (UTC; `YYYY-MM-DD` or RFC 3339). Not both. A date-only `to` includes that whole day, an RFC 3339 `to` is exclusive, the default and upper bound is now. `from` must be in the past and before `to`; the range is at most 92 days. Results echo the resolved `from`/`to` and `period` (`custom` for a range).
 
-**Filters** (`get_usage`, `get_usage_timeseries`, `get_reliability`, `get_latency`): `token?` (service-token name: the exact name, or every token named `<token>-…`, so `sales0` matches `sales0-2026-12`; the result lists `matched_tokens`), `model?` (exact canonical model), `provider?` (`mesh`/`aifiesta` normalise to `meshapi`, `gemini` to `google`; for `get_reliability`'s attempt lists it filters the attempt's provider), `alias?`; each at most 200 characters; echoed in `filters`. The usage, reliability and latency tools run the dashboard Analytics page's queries (`internal/analytics`), and their `url` is `/dashboard/analytics`. Usage rows and totals carry `unpriced_requests` (requests with tokens but no known price; their cost is missing, not zero), and cost counts successful requests.
+**Filters** (`get_usage`, `get_usage_timeseries`, `get_reliability`, `get_latency`): `token?` (service-token name: the exact name, or every token named `<token>-…`, so `sales0` matches `sales0-2026-12`; the result lists `matched_tokens`), `model?` (exact canonical model), `provider?` (`mesh`/`aifiesta` normalise to `meshapi`, `gemini` to `google`; for `get_reliability`'s attempt lists it filters the attempt's provider), `alias?`, `kind?` (`chat` | `embedding`: chat completions or embeddings requests, SMA-160); each at most 200 characters; echoed in `filters`. The usage, reliability and latency tools run the dashboard Analytics page's queries (`internal/analytics`), and their `url` is `/dashboard/analytics`. Usage rows and totals carry `unpriced_requests` (requests with tokens but no known price; their cost is missing, not zero), and cost counts successful requests.
 
 | Tool | Arguments | Result | `url` page |
 |---|---|---|---|
-| `list_models` | `query?`, `limit?` (1–200, default 50) | `models` [`id`, `providers`, `alias_of?`, and for aliases `strategy`, `capabilities`, `steps` [`provider` (`any` = org order), `model`, `weight`]], `total`, `truncated` | `/dashboard/catalog` |
+| `list_models` | `query?`, `kind?` (`chat` \| `embedding`; default both), `limit?` (1–200, default 50) | `models` [`id`, `kind` (`chat` \| `embedding`), `providers`, `alias_of?`, and for aliases `strategy`, `capabilities`, `steps` [`provider` (`any` = org order), `model`, `weight`]], `total`, `truncated` | `/dashboard/catalog` |
 | `list_providers` | none | `providers` [`provider`, `keys`, `active_keys`, `month_spend_usd`], `month` | `/dashboard/keys` |
 | `get_credits` | none | `keys` [`provider`, `label`, `status`, `month_spend_usd`, `monthly_budget_usd`, `balance_status`, `remaining_usd`, `limit_usd`, `balance_polled_at`, `runout_estimate`] (max 200, `truncated`; only OpenRouter has live balances), `runout_method` | `/dashboard/keys` |
-| `get_usage` | time window (default `30d`), filters, `group_by?` (`model` default, `token` = service-token name, `provider`, `alias`), `limit?` (1–100, default 20) | `groups` [`key`, `requests`, `errors`, `input_tokens`, `output_tokens`, `estimated_cost_usd`, `unpriced_requests`] by cost desc, `total`, `truncated`, `filters`, `from`, `to`, `matched_tokens?`; with `group_by=token` or a `token` filter also `tokens_url` (`/dashboard/tokens`) | `/dashboard/analytics` |
+| `get_usage` | time window (default `30d`), filters, `group_by?` (`model` default, `token` = service-token name, `provider`, `alias`, `kind`), `limit?` (1–100, default 20) | `groups` [`key`, `requests`, `errors`, `input_tokens`, `output_tokens`, `estimated_cost_usd`, `unpriced_requests`] by cost desc, `total`, `truncated`, `filters`, `from`, `to`, `matched_tokens?`; with `group_by=token` or a `token` filter also `tokens_url` (`/dashboard/tokens`) | `/dashboard/analytics` |
 | `get_usage_timeseries` | time window (default `30d`), filters, `bucket?` (`auto` default, `hour`, `day`) | `bucket`, `buckets` [`start`, `requests`, `errors`, `input_tokens`, `output_tokens`, `estimated_cost_usd`, `unpriced_requests`] oldest first, zero-filled, `total`, `filters`, `from`, `to` | `/dashboard/analytics` |
 | `get_reliability` | time window (default `7d`), filters, `limit?` (1–50 rows per list, default 20) | `summary`, `final_errors`, `providers`, `attempt_failures`, `models`, `attempt_details`, `truncated`, `filters`, `from`, `to`, `requests_url` (`/dashboard/requests`) (below) | `/dashboard/analytics` |
 | `get_latency` | time window (default `7d`), filters, `group_by?` (`model_provider` default, `model`, `provider`, `token`, `alias`), `limit?` (1–50, default 20) | `rows` [`key`, `requests`, `errors`, `streamed_requests`, `latency_ms` {`p50`, `p95`}, `ttft_ms` {`p50`, `p95`}] slowest p95 first, `truncated`, `filters`, `from`, `to` | `/dashboard/analytics` |
@@ -424,7 +461,7 @@ Org-admin changes, made through the same repositories as the dashboard API (`/ap
 - `revoke_service_token` evicts the verifier's cache, so the token fails with 401 at once. Revoking a revoked token (by id) is a no-op reported as `already_revoked: true`.
 - `set_monthly_budget` evicts the token's budget cache or the key's state cache, so the new budget applies to the next request. `0` blocks all spend.
 - `set_provider_key_status`: `enable` sets a key in status `error` back to `active` and clears its cooldowns and credits-exhausted mark (as "Reset state" on the dashboard); a key over budget stays blocked. `disable` is the dashboard's Delete: the key leaves routing for good and cannot be enabled again (add it again on the dashboard).
-- `set_model_alias` adds an alias or repoints an existing one (the dashboard's POST `/api/aliases` still refuses an existing alias). Same rules: alias 1–64 of `a-z0-9._:-`, not a catalog model name, target canonicalised and not itself an alias. It writes a single any-provider step (capabilities: chat plus what the target is known to support; a repointed alias keeps its description and capabilities). An alias with several steps is refused with "… routes through several steps; change it on the Aliases page …".
+- `set_model_alias` adds an alias or repoints an existing one (the dashboard's POST `/api/aliases` still refuses an existing alias). Same rules: alias 1–64 of `a-z0-9._:-`, not a catalog model name, target canonicalised and not itself an alias. It writes a single any-provider step (capabilities: chat plus what the target is known to support, or `["embedding"]` when the target is only an embedding model; a repointed alias keeps its description and capabilities unless the target is of the other kind, chat vs embedding, when it takes the new target's). An alias with several steps is refused with "… routes through several steps; change it on the Aliases page …".
 
 ## Operational
 

@@ -285,3 +285,9 @@ func meshStreamWire(ctx context.Context, base, apiKey string, wire openAIComplet
 	}()
 	return ch, nil
 }
+
+// Embed serves POST /v1/embeddings through Mesh's OpenAI-compatible endpoint
+// (string, string-array and token-array inputs, dimensions, encoding_format).
+func (m *MeshAPIProvider) Embed(ctx context.Context, req *EmbeddingRequest, apiKey string) (*EmbeddingResponse, error) {
+	return doOpenAIEmbed(ctx, m.baseURL(), apiKey, req, m.headers(), nil)
+}

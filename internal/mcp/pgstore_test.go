@@ -334,3 +334,42 @@ func TestPGStoreModelsShowAliasSteps(t *testing.T) {
 		t.Fatalf("chain: %+v", chain)
 	}
 }
+
+func TestPGStoreModelsEmbeddings(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	testdb.Migrate(t, dsn)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	o := seedOrg(t, pool, "meshapi")
+	for _, row := range [][3]string{
+		{"mistral-7b", "mistral/mistral-7b-instruct-v0", "chat"},
+		{"mistral-embed", "mistral/mistral-embed", "embedding"},
+		{"dall-e-3", "openai/dall-e-3", "image"},
+	} {
+		must(t, pool, `INSERT INTO org_model_catalog (org_id, canonical_model, provider, provider_model_id, kind) VALUES ($1,$2,'meshapi',$3,$4)`,
+			o.org, row[0], row[1], row[2])
+	}
+	repo := catalog.NewRepository(pool)
+	if _, err := repo.SaveAlias(ctx, o.org, catalog.AliasSpec{Alias: "vecs", Strategy: "ordered", Capabilities: []string{"embedding"},
+		Steps: []catalog.AliasStep{{Model: "mistral-embed", Weight: 1}}}, "", true); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := NewPGStore(pool, repo, keys.NewRepository(pool)).Models(ctx, o.org, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]string{}
+	for _, m := range ms {
+		kinds[m.ID] = m.Kind
+	}
+	if len(kinds) != 3 || kinds["mistral-7b"] != "chat" || kinds["mistral-embed"] != "embedding" || kinds["vecs"] != "embedding" {
+		t.Fatalf("models: %v", kinds)
+	}
+}

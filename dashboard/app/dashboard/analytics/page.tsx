@@ -11,6 +11,7 @@ import {
 
 const GROUPS: { id: AnalyticsGroup; label: string }[] = [
   { id: 'token', label: 'Agent' }, { id: 'model', label: 'Model' }, { id: 'provider', label: 'Provider' }, { id: 'alias', label: 'Alias' },
+  { id: 'kind', label: 'Kind' },
 ];
 
 export default function AnalyticsPage() {
@@ -125,6 +126,9 @@ function Overview({ data, group, setGroup, loading, filter }: {
         </Card>
         <Card title="By alias">
           <BreakdownTable rows={data.breakdown.alias} total={t.estimated_cost_usd} label="Alias" />
+        </Card>
+        <Card title="By request kind (chat or embeddings)">
+          <BreakdownTable rows={data.breakdown.kind ?? []} total={t.estimated_cost_usd} label="Kind" />
         </Card>
       </div>
 

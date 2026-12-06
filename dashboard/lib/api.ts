@@ -219,6 +219,8 @@ export interface RequestLog {
   /** Streamed requests: ms to the first token. */
   ttft_ms?: number | null;
   attempt_count: number;
+  /** Endpoint used: chat (/v1/chat/completions) or embedding (/v1/embeddings). */
+  kind?: 'chat' | 'embedding';
   /** Requested alias (null for a plain model) and the step that served it. */
   alias?: string | null;
   alias_step?: number | null;
@@ -231,6 +233,7 @@ export interface RequestsQuery {
   status?: 'success' | 'error' | '';
   model?: string;
   alias?: string;
+  kind?: 'chat' | 'embedding' | '';
   token_id?: string;
 }
 export interface RequestsResponse { requests: RequestLog[]; next_before?: string | null }
@@ -335,6 +338,8 @@ export interface AliasInput {
 /** true / false / null (unknown) per capability. */
 export type CapabilityFlags = Partial<Record<'vision' | 'tools' | 'json', boolean | null>>;
 export interface ProviderModelOption {
+  /** chat models serve chat aliases, embedding models embedding aliases. */
+  kind: 'chat' | 'embedding';
   model: string;
   provider_model_id: string;
   available: boolean;
@@ -440,7 +445,7 @@ export interface AnalyticsFailure {
   last_at: string;
 }
 export interface AnalyticsFinalError { error_code: string; http_status?: number; count: number }
-export type AnalyticsGroup = 'token' | 'model' | 'provider' | 'alias';
+export type AnalyticsGroup = 'token' | 'model' | 'provider' | 'alias' | 'kind';
 export interface AnalyticsQuery {
   range?: '24h' | '7d' | '30d' | '';
   from?: string;
@@ -449,6 +454,8 @@ export interface AnalyticsQuery {
   model?: string;
   provider?: string;
   alias?: string;
+  /** Only chat or only embedding requests. */
+  kind?: 'chat' | 'embedding' | '';
   group_by?: AnalyticsGroup;
 }
 export interface AnalyticsOverview {
