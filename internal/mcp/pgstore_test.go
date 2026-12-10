@@ -52,12 +52,12 @@ func TestPGStoreUsageScopedToOrg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Rows) != 1 || res.Rows[0].Key != "m1" || res.Rows[0].Requests != 2 || res.Rows[0].Errors != 1 || !res.Truncated {
+	if len(res.Rows) != 1 || res.Rows[0].Key != "m1" || res.Rows[0].Requests != 2 || res.Rows[0].Errors != 1 || !res.Truncated || res.Count < 2 {
 		t.Fatalf("rows: %+v", res)
 	}
 	// Cost counts successful requests only (as budgets do): the error row's 0.5 is not spend.
-	if res.Total.Requests != 3 || res.Total.EstimatedCostUSD != 1.75 {
-		t.Fatalf("total: %+v", res.Total)
+	if res.Totals.Requests != 3 || res.Totals.EstimatedCostUSD != 1.75 {
+		t.Fatalf("total: %+v", res.Totals)
 	}
 	res, err = st.Usage(ctx, a, now.Add(-time.Hour), now.Add(time.Hour), "token", UsageFilter{}, 10)
 	if err != nil || len(res.Rows) != 1 || res.Rows[0].Key != "billing-app" {
@@ -162,7 +162,7 @@ func TestPGStoreRicherReadsScopedToOrg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Total.Requests != 2 || res.Total.Errors != 1 || res.Total.EstimatedCostUSD != 1.5 || len(res.Rows) != 1 || res.Rows[0].Key != "m1" {
+	if res.Totals.Requests != 2 || res.Totals.Errors != 1 || res.Totals.EstimatedCostUSD != 1.5 || len(res.Rows) != 1 || res.Rows[0].Key != "m1" {
 		t.Fatalf("token filter: %+v", res)
 	}
 	res, err = st.Usage(ctx, a.org, from, to, "token", UsageFilter{}, 10)
@@ -170,14 +170,14 @@ func TestPGStoreRicherReadsScopedToOrg(t *testing.T) {
 		t.Fatalf("by token name: %+v %v", res, err)
 	}
 	res, err = st.Usage(ctx, a.org, from, to, "token", UsageFilter{Model: "m2", Provider: "openrouter"}, 10)
-	if err != nil || len(res.Rows) != 1 || res.Rows[0].Key != "other-app" || res.Total.Requests != 1 {
+	if err != nil || len(res.Rows) != 1 || res.Rows[0].Key != "other-app" || res.Totals.Requests != 1 {
 		t.Fatalf("model+provider filter: %+v %v", res, err)
 	}
-	if res, err = st.Usage(ctx, a.org, from, to, "provider", UsageFilter{Provider: "bprov"}, 10); err != nil || len(res.Rows) != 0 || res.Total.Requests != 0 {
+	if res, err = st.Usage(ctx, a.org, from, to, "provider", UsageFilter{Provider: "bprov"}, 10); err != nil || len(res.Rows) != 0 || res.Totals.Requests != 0 {
 		t.Fatalf("B-only provider visible from A: %+v %v", res, err)
 	}
 	// outside the window: nothing
-	if res, err = st.Usage(ctx, a.org, from.Add(-48*time.Hour), from, "model", UsageFilter{}, 10); err != nil || res.Total.Requests != 0 {
+	if res, err = st.Usage(ctx, a.org, from.Add(-48*time.Hour), from, "model", UsageFilter{}, 10); err != nil || res.Totals.Requests != 0 {
 		t.Fatalf("window: %+v %v", res, err)
 	}
 

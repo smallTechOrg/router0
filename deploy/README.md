@@ -106,8 +106,11 @@ check the counts in the log, then unset `AES_KEY_PREVIOUS` and restart.
   script does) is the bearer token; repo variable `ROUTER0_MCP_ORG` is the org id it is bound to. Without
   `ROUTER0_MCP_ORG` the endpoint stays disabled (401). Read the token with
   `gcloud secrets versions access latest --secret router0-mcp-token` and give it to Zer0.
-  MCP results link to the dashboard: the gateway gets `ROUTER0_DASHBOARD_URL` from the optional repo variable
-  of the same name (the dashboard's domain, also used for `NEXTAUTH_URL`); unset = `https://router0.smalltech.in`.
+  MCP results link to the dashboard: the gateway gets `ROUTER0_PUBLIC_URL` from the optional repo variable
+  of the same name (the dashboard's domain, also used for `NEXTAUTH_URL`; the old repo variable
+  `ROUTER0_DASHBOARD_URL` is read as a fallback for one release); unset = `https://router0.smalltech.in`.
+  The deploy also sets `ROUTER0_VERSION` (the short commit), which `GET /health` reports; the smoke test waits
+  for `/health` to answer `"status":"ok"` with this commit's version.
   The gateway's public URL is `ROUTER0_GATEWAY_URL` (unset = `https://api.router0.smalltech.in`). Both services are
   deployed with `--no-default-url`: there is no `run.app` URL, only the domains.
 
@@ -115,7 +118,7 @@ check the counts in the log, then unset `AES_KEY_PREVIOUS` and restart.
   email/password login, registration or invites), and every `/mcp` tool call needs a valid `X-Zer0-Identity`.
   The gateway refuses to start without the Zer0 settings, and the deploy fails early without the repo variables.
   1. Register router0 at Zer0 as OIDC client `router0` with redirect URI
-     `<dashboard URL>/auth/zer0/callback`: the `ROUTER0_DASHBOARD_URL` repo variable plus that path
+     `<dashboard URL>/auth/zer0/callback`: the `ROUTER0_PUBLIC_URL` repo variable plus that path
      (default `https://router0.smalltech.in/auth/zer0/callback`).
   2. Store the client secret Zer0 issues as Secret Manager secret `router0-zer0-client-secret` (mounted as
      `ROUTER0_ZER0_CLIENT_SECRET`): the bootstrap does it with `ZER0_CLIENT_SECRET=...`, or

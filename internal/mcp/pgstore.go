@@ -157,7 +157,7 @@ func (s *PGStore) Usage(ctx context.Context, orgID string, from, to time.Time, g
 		return UsageResult{}, userError("bad group_by")
 	}
 	flt := s.filter(orgID, from, to, f)
-	rows, truncated, err := analytics.Breakdown(ctx, s.pool, flt, groupBy, limit)
+	rows, _, err := analytics.Breakdown(ctx, s.pool, flt, groupBy, 0)
 	if err != nil {
 		return UsageResult{}, err
 	}
@@ -165,8 +165,11 @@ func (s *PGStore) Usage(ctx context.Context, orgID string, from, to time.Time, g
 	if err != nil {
 		return UsageResult{}, err
 	}
-	res := UsageResult{Truncated: truncated, Total: usageRow(tot)}
-	res.Total.Key = "total"
+	res := UsageResult{Count: len(rows), Truncated: len(rows) > limit, Totals: usageRow(tot)}
+	res.Totals.Key = "total"
+	if res.Truncated {
+		rows = rows[:limit]
+	}
 	for _, r := range rows {
 		res.Rows = append(res.Rows, usageRow(r))
 	}
@@ -196,6 +199,27 @@ func (s *PGStore) Latency(ctx context.Context, orgID string, from, to time.Time,
 		return nil, false, userError("bad group_by")
 	}
 	return analytics.Breakdown(ctx, s.pool, s.filter(orgID, from, to, f), groupBy, limit)
+}
+
+// TokenIDs maps each service-token name in the org to the id of its token (the live
+// one, else the most recently created), for links to the token's analytics page.
+func (s *PGStore) TokenIDs(ctx context.Context, orgID string) (map[string]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT ON (name) name, id::text FROM service_tokens
+		 WHERE org_id = $1 ORDER BY name, (revoked_at IS NULL) DESC, created_at DESC`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var name, id string
+		if err := rows.Scan(&name, &id); err != nil {
+			return nil, err
+		}
+		out[name] = id
+	}
+	return out, rows.Err()
 }
 
 // MatchedTokens lists the service-token names a token filter matches.
@@ -244,7 +268,7 @@ const attemptsFrom = `
 // Reliability reads request_metadata (one row per request) and request_attempts
 // (one row per provider key tried or skipped), both filtered by org_id.
 func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.Time, f UsageFilter, limit int) (ReliabilityResult, error) {
-	var res ReliabilityResult
+	res := ReliabilityResult{Total: map[string]int{"final_errors": 0, "providers": 0, "attempt_failures": 0, "models": 0, "attempt_details": 0}}
 	var lat []float64
 	flt := s.filter(orgID, from, to, f)
 	// Attempt-level lists filter the attempt's provider, not the serving one.
@@ -272,7 +296,7 @@ func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.T
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT COALESCE(rm.error_code, '(none)'), COALESCE(rm.http_status, 0)::int, COUNT(*)`+analytics.FromClause+w+` AND rm.status = 'error'
-		 GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2 LIMIT `+fmt.Sprint(limit+1), args...)
+		 GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2`, args...)
 	if err != nil {
 		return res, err
 	}
@@ -282,6 +306,7 @@ func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.T
 			rows.Close()
 			return res, err
 		}
+		res.Total["final_errors"]++
 		if len(res.FinalErrors) < limit {
 			res.FinalErrors = append(res.FinalErrors, e)
 		} else {
@@ -297,7 +322,7 @@ func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.T
 		SELECT ra.provider, COUNT(*) FILTER (WHERE ra.outcome = 'success'), COUNT(*) FILTER (WHERE ra.outcome = 'error'),
 		       COUNT(*) FILTER (WHERE ra.outcome = 'skipped'),
 		       `+fmt.Sprintf(latencyCols, `ra.outcome = 'success'`, "ra.")+attemptsFrom+rw+pArg+`
-		 GROUP BY ra.provider ORDER BY COUNT(*) DESC, ra.provider LIMIT `+fmt.Sprint(limit+1), rargs...)
+		 GROUP BY ra.provider ORDER BY COUNT(*) DESC, ra.provider`, rargs...)
 	if err != nil {
 		return res, err
 	}
@@ -309,6 +334,7 @@ func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.T
 			return res, err
 		}
 		p.SuccessLatencyMs = toLatency(l)
+		res.Total["providers"]++
 		if len(res.Providers) < limit {
 			res.Providers = append(res.Providers, p)
 		} else {
@@ -324,7 +350,7 @@ func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.T
 		SELECT ra.provider, ra.outcome,
 		       COALESCE(CASE WHEN ra.outcome = 'skipped' THEN ra.skip_reason ELSE ra.error_class END, '(unknown)'), COUNT(*)`+
 		attemptsFrom+rw+pArg+` AND ra.outcome <> 'success'
-		 GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2, 3 LIMIT `+fmt.Sprint(limit+1), rargs...)
+		 GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2, 3`, rargs...)
 	if err != nil {
 		return res, err
 	}
@@ -334,6 +360,7 @@ func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.T
 		if err := rows.Scan(&f.Provider, &f.Outcome, &f.ErrorType, &f.Count); err != nil {
 			return res, err
 		}
+		res.Total["attempt_failures"]++
 		if len(res.Failures) < limit {
 			res.Failures = append(res.Failures, f)
 		} else {
@@ -346,7 +373,7 @@ func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.T
 	}
 	// Per model and provider: which failed most (final errors of requests the
 	// model served or was asked for) and the upstream attempt failures in detail.
-	models, trunc, err := analytics.Breakdown(ctx, s.pool, flt, "model_provider", 0)
+	models, _, err := analytics.Breakdown(ctx, s.pool, flt, "model_provider", 0)
 	if err != nil {
 		return res, err
 	}
@@ -355,18 +382,22 @@ func (s *PGStore) Reliability(ctx context.Context, orgID string, from, to time.T
 		if m.Errors == 0 {
 			continue
 		}
+		res.Total["models"]++
 		if len(res.Models) >= limit {
-			trunc = true
-			break
+			res.Truncated = true
+			continue
 		}
 		res.Models = append(res.Models, ModelReliability{Model: m.Key, Requests: m.Requests, Errors: m.Errors, ErrorRate: m.ErrorRate})
 	}
-	res.Truncated = res.Truncated || trunc
-	fails, trunc, err := analytics.Failures(ctx, s.pool, flt, limit)
+	fails, _, err := analytics.Failures(ctx, s.pool, flt, 0)
 	if err != nil {
 		return res, err
 	}
+	res.Total["attempt_details"] = len(fails)
+	if len(fails) > limit {
+		fails = fails[:limit]
+		res.Truncated = true
+	}
 	res.AttemptDetails = fails
-	res.Truncated = res.Truncated || trunc
 	return res, nil
 }

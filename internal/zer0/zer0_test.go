@@ -289,7 +289,7 @@ func TestRoleMapping(t *testing.T) {
 func TestConfigFromEnv(t *testing.T) {
 	env := map[string]string{
 		"ROUTER0_ZER0_ISSUER": "https://zer0.example/", "ROUTER0_ZER0_CLIENT_ID": "router0", "ROUTER0_ZER0_CLIENT_SECRET": "s",
-		"ROUTER0_ZER0_TENANT_ORGS": "smalltech=" + strings.ToUpper(org), "ROUTER0_DASHBOARD_URL": "https://router0.smalltech.in/",
+		"ROUTER0_ZER0_TENANT_ORGS": "smalltech=" + strings.ToUpper(org), "ROUTER0_PUBLIC_URL": "https://router0.smalltech.in/",
 	}
 	get := func(k string) string { return env[k] }
 	c, err := zer0.ConfigFromEnv(get)
@@ -315,11 +315,17 @@ func TestConfigFromEnv(t *testing.T) {
 		env[k] = v
 	}
 	delete(env, "ROUTER0_ZER0_REDIRECT_URL")
-	delete(env, "ROUTER0_DASHBOARD_URL")
-	if _, err := zer0.ConfigFromEnv(get); err == nil || !strings.Contains(err.Error(), "ROUTER0_DASHBOARD_URL") {
+	delete(env, "ROUTER0_PUBLIC_URL")
+	if _, err := zer0.ConfigFromEnv(get); err == nil || !strings.Contains(err.Error(), "ROUTER0_PUBLIC_URL") {
 		t.Fatalf("without redirect: %v", err)
 	}
-	env["ROUTER0_DASHBOARD_URL"] = "https://router0.smalltech.in"
+	// The old name ROUTER0_DASHBOARD_URL still works for one release.
+	env["ROUTER0_DASHBOARD_URL"] = "https://old.example/"
+	if c, err := zer0.ConfigFromEnv(get); err != nil || c.RedirectURL != "https://old.example/auth/zer0/callback" {
+		t.Fatalf("fallback: %v %+v", err, c)
+	}
+	delete(env, "ROUTER0_DASHBOARD_URL")
+	env["ROUTER0_PUBLIC_URL"] = "https://router0.smalltech.in"
 	env["ROUTER0_ZER0_ISSUER"] = "zer0.example"
 	if _, err := zer0.ConfigFromEnv(get); err == nil {
 		t.Fatal("issuer without scheme accepted")

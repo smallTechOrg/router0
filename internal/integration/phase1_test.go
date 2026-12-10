@@ -846,13 +846,15 @@ func TestPhase1_OrgIsolation(t *testing.T) {
 }
 
 func TestPhase1_MetricsRenamed(t *testing.T) {
+	t.Setenv("ROUTER0_VERSION", "3f2c1a9")
 	e, tn, tok := fixture(t, []string{"mock-429-30-a", "mock-ok-b"}, nil)
 	assertStatus(t, tn.chat(tok, chatOpts{}), 200)
 
+	// Agent standard: public GET /health with status and the deployed version.
 	for _, path := range []string{"/health", "/"} {
 		h := e.do("GET", path, "", nil, nil)
 		assertStatus(t, h, 200)
-		if str(h.json()["status"]) != "ok" {
+		if str(h.json()["status"]) != "ok" || str(h.json()["version"]) != "3f2c1a9" {
 			t.Fatalf("GET %s: %s", path, h)
 		}
 	}

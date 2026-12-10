@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -109,7 +110,7 @@ func Build(d Deps) *App {
 		zprov = zer0.NewProvider(zcfg.Issuer, nil)
 	}
 	if zcfg.Issuer != "" && !zcfg.WebEnabled() {
-		slog.Info("zer0: web sign-in off (needs ROUTER0_ZER0_CLIENT_ID, ROUTER0_ZER0_CLIENT_SECRET and ROUTER0_DASHBOARD_URL or ROUTER0_ZER0_REDIRECT_URL)")
+		slog.Info("zer0: web sign-in off (needs ROUTER0_ZER0_CLIENT_ID, ROUTER0_ZER0_CLIENT_SECRET and ROUTER0_PUBLIC_URL or ROUTER0_ZER0_REDIRECT_URL)")
 	}
 	slog.Info("zer0: identity config", "issuer", zcfg.Issuer, "web_sign_in", zcfg.WebEnabled(),
 		"tenants", len(zcfg.TenantOrgs), "redirect_uri", zcfg.RedirectURL)
@@ -298,19 +299,32 @@ func Build(d Deps) *App {
 	}
 }
 
-// healthz reports database connectivity only.
+// version is the deployed commit (short SHA) from ROUTER0_VERSION, set by the
+// deploy; "dev" when unset.
+func version() string {
+	if v := strings.TrimSpace(os.Getenv("ROUTER0_VERSION")); v != "" {
+		return v
+	}
+	return "dev"
+}
+
+// healthz is the public health probe (agent standard): {"status":"ok","version":"<sha>","db":"ok"},
+// or HTTP 503 with status "error" when the database does not answer.
 func healthz(pool *pgxpool.Pool) http.HandlerFunc {
+	ver := version()
 	return func(w http.ResponseWriter, r *http.Request) {
 		resp := struct {
-			Status string `json:"status"`
-			DB     string `json:"db"`
-		}{Status: "ok", DB: "ok"}
+			Status  string `json:"status"`
+			Version string `json:"version"`
+			DB      string `json:"db"`
+		}{Status: "ok", Version: ver, DB: "ok"}
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
 		if err := pool.Ping(ctx); err != nil {
-			resp.Status, resp.DB = "degraded", "error"
+			resp.Status, resp.DB = "error", "error"
 		}
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
 		if resp.Status != "ok" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
