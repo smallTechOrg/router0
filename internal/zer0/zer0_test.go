@@ -319,10 +319,10 @@ func TestConfigFromEnv(t *testing.T) {
 	if _, err := zer0.ConfigFromEnv(get); err == nil || !strings.Contains(err.Error(), "ROUTER0_PUBLIC_URL") {
 		t.Fatalf("without redirect: %v", err)
 	}
-	// The old name ROUTER0_DASHBOARD_URL still works for one release.
+	// The old name ROUTER0_DASHBOARD_URL is no longer read.
 	env["ROUTER0_DASHBOARD_URL"] = "https://old.example/"
-	if c, err := zer0.ConfigFromEnv(get); err != nil || c.RedirectURL != "https://old.example/auth/zer0/callback" {
-		t.Fatalf("fallback: %v %+v", err, c)
+	if _, err := zer0.ConfigFromEnv(get); err == nil || !strings.Contains(err.Error(), "ROUTER0_PUBLIC_URL") {
+		t.Fatalf("old name accepted: %v", err)
 	}
 	delete(env, "ROUTER0_DASHBOARD_URL")
 	env["ROUTER0_PUBLIC_URL"] = "https://router0.smalltech.in"

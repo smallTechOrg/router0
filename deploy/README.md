@@ -107,8 +107,7 @@ check the counts in the log, then unset `AES_KEY_PREVIOUS` and restart.
   `ROUTER0_MCP_ORG` the endpoint stays disabled (401). Read the token with
   `gcloud secrets versions access latest --secret router0-mcp-token` and give it to Zer0.
   MCP results link to the dashboard: the gateway gets `ROUTER0_PUBLIC_URL` from the optional repo variable
-  of the same name (the dashboard's domain, also used for `NEXTAUTH_URL`; the old repo variable
-  `ROUTER0_DASHBOARD_URL` is read as a fallback for one release); unset = `https://router0.smalltech.in`.
+  of the same name (the dashboard's domain, also used for `NEXTAUTH_URL`); unset = `https://router0.smalltech.in`.
   The deploy also sets `ROUTER0_VERSION` (the short commit), which `GET /health` reports; the smoke test waits
   for `/health` to answer `"status":"ok"` with this commit's version.
   The gateway's public URL is `ROUTER0_GATEWAY_URL` (unset = `https://api.router0.smalltech.in`). Both services are

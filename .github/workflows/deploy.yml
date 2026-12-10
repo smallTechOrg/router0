@@ -36,9 +36,8 @@ jobs:
       DB_MAX_CONNS: ${{ vars.ROUTER0_DB_MAX_CONNS }}
       # Public URLs: always the domains (deploys pass --no-default-url, so there is no run.app URL).
       GATEWAY_URL: ${{ vars.ROUTER0_GATEWAY_URL || 'https://api.router0.smalltech.in' }}
-      # ROUTER0_PUBLIC_URL: the dashboard, router0's public base URL (old repo variable name
-      # ROUTER0_DASHBOARD_URL still read as a fallback for one release).
-      DASH_URL: ${{ vars.ROUTER0_PUBLIC_URL || vars.ROUTER0_DASHBOARD_URL || 'https://router0.smalltech.in' }}
+      # ROUTER0_PUBLIC_URL: the dashboard, router0's public base URL.
+      DASH_URL: ${{ vars.ROUTER0_PUBLIC_URL || 'https://router0.smalltech.in' }}
       MCP_ORG: ${{ vars.ROUTER0_MCP_ORG }}   # org id the read-only MCP token is bound to (required with ROUTER0_MCP_TOKEN)
       # Zer0 identity (required: Google via Zer0 is the only sign-in and every MCP tool call
       # needs X-Zer0-Identity; the gateway refuses to start without these). The client secret

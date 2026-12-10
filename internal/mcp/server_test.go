@@ -194,15 +194,10 @@ func TestConfigFromEnv(t *testing.T) {
 	if c.PublicURL != "https://d.example.com" {
 		t.Fatalf("public url: %q", c.PublicURL)
 	}
-	// The old name is read as a fallback for one release; the new one wins.
-	c, _ = ConfigFromEnv(env(map[string]string{"ROUTER0_MCP_TOKEN": "a", "ROUTER0_MCP_ORG": org, "ROUTER0_DASHBOARD_URL": " https://old.example.com "}))
-	if c.PublicURL != "https://old.example.com" {
-		t.Fatalf("fallback url: %q", c.PublicURL)
-	}
-	c, _ = ConfigFromEnv(env(map[string]string{"ROUTER0_MCP_TOKEN": "a", "ROUTER0_MCP_ORG": org,
-		"ROUTER0_DASHBOARD_URL": "https://old.example.com", "ROUTER0_PUBLIC_URL": "https://new.example.com"}))
-	if c.PublicURL != "https://new.example.com" {
-		t.Fatalf("new name must win: %q", c.PublicURL)
+	// The old name ROUTER0_DASHBOARD_URL is no longer read.
+	c, _ = ConfigFromEnv(env(map[string]string{"ROUTER0_MCP_TOKEN": "a", "ROUTER0_MCP_ORG": org, "ROUTER0_DASHBOARD_URL": "https://old.example.com"}))
+	if c.PublicURL != "" {
+		t.Fatalf("old name must be ignored: %q", c.PublicURL)
 	}
 }
 

@@ -53,7 +53,7 @@ type IdentityChecker interface {
 }
 
 // ConfigFromEnv reads ROUTER0_MCP_TOKEN (comma-separated), ROUTER0_MCP_ORG and the
-// optional ROUTER0_PUBLIC_URL (old name ROUTER0_DASHBOARD_URL read as a fallback).
+// optional ROUTER0_PUBLIC_URL.
 // No token means disabled with no error; a token without an org is an error.
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	var c Config
