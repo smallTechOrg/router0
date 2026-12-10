@@ -81,7 +81,7 @@ func seedOrg(t *testing.T, pool *pgxpool.Pool, provider string) seededOrg {
 	o := seededOrg{org: uuid.NewString(), key: uuid.NewString(), billing: uuid.NewString(), other: uuid.NewString()}
 	user := uuid.NewString()
 	must(t, pool, `INSERT INTO orgs (id, name) VALUES ($1,$2)`, o.org, "mcp-"+o.org)
-	must(t, pool, `INSERT INTO users (id, email, password_hash) VALUES ($1,$2,'x')`, user, "mcp-"+user+"@test.local")
+	must(t, pool, `INSERT INTO users (id, email) VALUES ($1,$2)`, user, "mcp-"+user+"@test.local")
 	must(t, pool, `INSERT INTO provider_keys (id, user_id, org_id, provider, label, ciphertext, nonce, status) VALUES ($1,$2,$3,$4,'main','\x00','\x00','active')`,
 		o.key, user, o.org, provider)
 	must(t, pool, `INSERT INTO service_tokens (id, org_id, name, token_prefix, token_hash) VALUES ($1,$2,'billing-app','p',$3)`, o.billing, o.org, "h-"+o.billing)

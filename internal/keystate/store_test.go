@@ -76,7 +76,7 @@ func seedKey(t *testing.T, pool *pgxpool.Pool) (orgID, keyID string) {
 			t.Fatal(err)
 		}
 	}
-	must(pool.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1,'x') RETURNING id::text`, "keystate-"+uniq+"@example.test").Scan(&userID))
+	must(pool.QueryRow(ctx, `INSERT INTO users (email) VALUES ($1) RETURNING id::text`, "keystate-"+uniq+"@example.test").Scan(&userID))
 	must(pool.QueryRow(ctx, `INSERT INTO orgs (name) VALUES ($1) RETURNING id::text`, "keystate-"+uniq).Scan(&orgID))
 	must(pool.QueryRow(ctx, `INSERT INTO provider_keys (user_id, org_id, provider, label, ciphertext, nonce) VALUES ($1,$2,'groq','k-'||$3,'\x00','\x00') RETURNING id::text`, userID, orgID, uniq).Scan(&keyID))
 	t.Cleanup(func() {

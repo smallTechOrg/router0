@@ -234,7 +234,7 @@ func TestRecorderSpendAndReconcile(t *testing.T) {
 	if _, err := db.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1,$2)`, org, "spend-"+org); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, `INSERT INTO users (id, email, password_hash) VALUES ($1,$2,'x')`, user, "spend-"+user+"@example.test"); err != nil {
+	if _, err := db.Exec(ctx, `INSERT INTO users (id, email) VALUES ($1,$2)`, user, "spend-"+user+"@example.test"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -295,7 +295,7 @@ func TestReconcileDoesNotLoseConcurrentSpend(t *testing.T) {
 	if _, err := db.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1,$2)`, org, "race-"+org); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, `INSERT INTO users (id, email, password_hash) VALUES ($1,$2,'x')`, user, "race-"+user+"@example.test"); err != nil {
+	if _, err := db.Exec(ctx, `INSERT INTO users (id, email) VALUES ($1,$2)`, user, "race-"+user+"@example.test"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

@@ -43,7 +43,7 @@ func TestCatalogAndAliasesHandlers(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = db.Exec(ctx, `DELETE FROM orgs WHERE id=$1`, org) })
 	var uid string
-	if err := db.QueryRow(ctx, `INSERT INTO users (email,password_hash) VALUES ($1,'x') RETURNING id`, org+"@test.local").Scan(&uid); err != nil {
+	if err := db.QueryRow(ctx, `INSERT INTO users (email) VALUES ($1) RETURNING id`, org+"@test.local").Scan(&uid); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = db.Exec(ctx, `DELETE FROM users WHERE id=$1`, uid) })

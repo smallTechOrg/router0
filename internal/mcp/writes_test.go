@@ -66,7 +66,7 @@ func newWriteEnv(t *testing.T) *writeEnv {
 		tokens: tokens.NewRepository(pool), keys: keys.NewRepository(pool), catalog: catalog.NewRepository(pool),
 		keyIDs: map[string]string{}, states: &fakeKeyState{}}
 	must(t, pool, `INSERT INTO orgs (id, name) VALUES ($1,$2)`, e.org, "mcpw-"+e.org)
-	must(t, pool, `INSERT INTO users (id, email, password_hash, zer0_tenant, zer0_sub) VALUES ($1,$2,'x','smalltech',$3)`,
+	must(t, pool, `INSERT INTO users (id, email, zer0_tenant, zer0_sub) VALUES ($1,$2,'smalltech',$3)`,
 		e.userID, e.sub+"@smalltech.in", e.sub)
 	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, `DELETE FROM orgs WHERE id=$1`, e.org)

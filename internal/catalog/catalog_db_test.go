@@ -110,7 +110,7 @@ func newEnv(t *testing.T, provNames ...string) *env {
 	t.Cleanup(pool.Close)
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	var user, org string
-	if err := pool.QueryRow(ctx, `INSERT INTO users (email,password_hash) VALUES ($1,'x') RETURNING id`, "cat-"+suffix+"@test.local").Scan(&user); err != nil {
+	if err := pool.QueryRow(ctx, `INSERT INTO users (email) VALUES ($1) RETURNING id`, "cat-"+suffix+"@test.local").Scan(&user); err != nil {
 		t.Fatal(err)
 	}
 	if err := pool.QueryRow(ctx, `INSERT INTO orgs (name) VALUES ($1) RETURNING id`, "cat-"+suffix).Scan(&org); err != nil {

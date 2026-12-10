@@ -35,7 +35,7 @@ func newOrg(t *testing.T, pool *pgxpool.Pool) (orgID, userID string) {
 	ctx := context.Background()
 	email := fmt.Sprintf("tok-%d@test.local", time.Now().UnixNano())
 	if err := pool.QueryRow(ctx,
-		`INSERT INTO users (email, password_hash, role, status) VALUES ($1, 'x', 'user', 'active') RETURNING id::text`,
+		`INSERT INTO users (email, role, status) VALUES ($1, 'user', 'active') RETURNING id::text`,
 		email).Scan(&userID); err != nil {
 		t.Fatal(err)
 	}

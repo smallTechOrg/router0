@@ -17,7 +17,6 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"golang.org/x/crypto/bcrypt"
 
 	"github.com/zer0-router/zer0/internal/mcp"
 	"github.com/zer0-router/zer0/internal/testutil/fakezer0"
@@ -211,12 +210,14 @@ func TestZer0WebSignIn(t *testing.T) {
 	if w, _ := e.do(http.MethodPost, "/api/tokens", access, `{"name":"x"}`); w.Code != 403 {
 		t.Fatalf("member write must be 403, got %d", w.Code)
 	}
-	var userID, pw string
-	if err := e.pool.QueryRow(ctx, `SELECT id::text, password_hash FROM users WHERE zer0_tenant='smalltech' AND zer0_sub=$1`, sub).Scan(&userID, &pw); err != nil {
+	var userID string
+	if err := e.pool.QueryRow(ctx, `SELECT id::text FROM users WHERE zer0_tenant='smalltech' AND zer0_sub=$1`, sub).Scan(&userID); err != nil {
 		t.Fatal(err)
 	}
-	if bcrypt.CompareHashAndPassword([]byte(pw), []byte("")) == nil {
-		t.Fatal("zer0 user must have no usable password")
+	// Zer0 is the only sign-in: users have no password column at all.
+	var pwCols int
+	if err := e.pool.QueryRow(ctx, `SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'users' AND column_name LIKE 'password%'`).Scan(&pwCols); err != nil || pwCols != 0 {
+		t.Fatalf("users must have no password column: %d %v", pwCols, err)
 	}
 
 	// Same person, now editor -> found by sub (not duplicated), role admin; email change followed.
@@ -245,10 +246,10 @@ func TestZer0WebSignIn(t *testing.T) {
 		t.Fatalf("owner demoted to member: %v", m)
 	}
 
-	// Existing password user with the same email in the tenant's org -> linked, not duplicated.
+	// Existing user (from before Zer0 sign-in) with the same email in the tenant's org -> linked, not duplicated.
 	legacyEmail := fmt.Sprintf("legacy-%d@smalltech.in", time.Now().UnixNano())
 	var legacyID string
-	if err := e.pool.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1,'x') RETURNING id::text`, legacyEmail).Scan(&legacyID); err != nil {
+	if err := e.pool.QueryRow(ctx, `INSERT INTO users (email) VALUES ($1) RETURNING id::text`, legacyEmail).Scan(&legacyID); err != nil {
 		t.Fatal(err)
 	}
 	e.pool.Exec(ctx, `INSERT INTO org_members (org_id, user_id, role) VALUES ($1,$2,'member')`, e.orgID, legacyID)
@@ -265,7 +266,7 @@ func TestZer0WebSignIn(t *testing.T) {
 	// tenant's org with the Zer0 role; the old org and its service tokens are left as they are.
 	otherEmail := fmt.Sprintf("other-%d@smalltech.in", time.Now().UnixNano())
 	var otherUser string
-	e.pool.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1,'x') RETURNING id::text`, otherEmail).Scan(&otherUser)
+	e.pool.QueryRow(ctx, `INSERT INTO users (email) VALUES ($1) RETURNING id::text`, otherEmail).Scan(&otherUser)
 	e.pool.Exec(ctx, `INSERT INTO org_members (org_id, user_id, role) VALUES ($1,$2,'owner')`, e.otherID, otherUser)
 	e.pool.Exec(ctx, `INSERT INTO service_tokens (org_id, name, token_prefix, token_hash) VALUES ($1,'old',$2,$2)`, e.otherID, fmt.Sprintf("h-%d", time.Now().UnixNano()))
 	w, m = e.signIn(func(c jwt.MapClaims) { c["email"] = otherEmail; c["roles"] = []string{"viewer"} })
