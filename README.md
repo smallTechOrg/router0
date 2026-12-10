@@ -19,7 +19,7 @@ make db                               # creates databases router0 and router0_te
 cp .env.example .env
 # edit .env: DATABASE_URL=postgres://<your-os-user>@127.0.0.1:5432/router0?sslmode=disable
 #            AES_KEY=$(openssl rand -hex 32)   JWT_SECRET=$(openssl rand -base64 32)
-#            ROUTER0_ZER0_* and ROUTER0_DASHBOARD_URL (required, see "Sign-in and identity via Zer0")
+#            ROUTER0_ZER0_* and ROUTER0_PUBLIC_URL (required, see "Sign-in and identity via Zer0")
 ```
 
 Use `127.0.0.1`, not `localhost` (IPv6 `::1` is refused). Set `GO111MODULE=on` for every Go command (the Makefile does).
@@ -213,22 +213,22 @@ Integration tests (`internal/integration`) drive `server.New`, the same route ta
 
 ### Metrics and logs
 
-`GET /metrics` (Prometheus, `router0_*` names; see `config/alerts.yaml`). Budgets and balances: `router0_key_skips_total{provider,reason}` (`rate_limited`, `credits_exhausted`, `budget_exhausted`), `router0_spend_usd_total{provider}` (estimated), `router0_balance_polls_total{provider,result}`, `router0_spend_reconcile_total{status}`, `GET /healthz` (`{"status":"ok","db":"ok"}`). Logs are JSON on stdout with `service: router0`; one `request_completed` line per inference request.
+`GET /metrics` (Prometheus, `router0_*` names; see `config/alerts.yaml`). Budgets and balances: `router0_key_skips_total{provider,reason}` (`rate_limited`, `credits_exhausted`, `budget_exhausted`), `router0_spend_usd_total{provider}` (estimated), `router0_balance_polls_total{provider,result}`, `router0_spend_reconcile_total{status}`, `GET /health` (public; `{"status":"ok","version":"<short sha>","db":"ok"}`, 503 with `"status":"error"` when the database is down; `version` from `ROUTER0_VERSION`, set by the deploy, `dev` when unset). Logs are JSON on stdout with `service: router0`; one `request_completed` line per inference request.
 
 ### MCP endpoint (for Zer0)
 
-The gateway (`router0-gateway`) serves `POST /mcp` (MCP, Streamable HTTP, JSON only) with tools `list_models` (chat and embedding models with their `kind`), `list_providers`, `get_credits` (balances, budgets and a run-out estimate per key), `get_usage` (spend by model, service-token name or provider; named periods or a custom `from`/`to` range), `get_usage_timeseries` (daily or hourly buckets) and `get_reliability` (errors by provider and type, failover counts, latency percentiles). It is disabled unless `ROUTER0_MCP_TOKEN` (bearer token, comma-separated list allowed, separate from `r0-sk-...` tokens) is set; `ROUTER0_MCP_ORG` (org UUID the token is bound to) is then required. Set the optional `ROUTER0_DASHBOARD_URL` (the dashboard's public base URL, e.g. `https://router0.example.com`) and every tool result carries `url`, an absolute link to the matching dashboard page; unset, results have no `url`. Zer0 admins also get write tools (no `readOnlyHint`, so Zer0 asks the person to confirm first): `create_service_token` (value shown once, only in a DM between the asker and Zer0), `revoke_service_token`, `set_monthly_budget` (token or provider key), `set_provider_priority`, `set_provider_key_status` (enable/disable a key) and `set_model_alias`. They reuse the dashboard API's repositories and each success is audit-logged (`mcp: audit write`: sub, tool, ids; never secrets). No provider key values are returned. Details in `spec/api.md`.
+The gateway (`router0-gateway`) serves `POST /mcp` (MCP, Streamable HTTP, JSON only) with tools `list_models` (chat and embedding models with their `kind`), `list_providers`, `get_credits` (balances, budgets and a run-out estimate per key), `get_usage` (spend by model, service-token name or provider; named periods or a custom `from`/`to` range), `get_usage_timeseries` (daily or hourly buckets) and `get_reliability` (errors by provider and type, failover counts, latency percentiles). It is disabled unless `ROUTER0_MCP_TOKEN` (bearer token, comma-separated list allowed, separate from `r0-sk-...` tokens) is set; `ROUTER0_MCP_ORG` (org UUID the token is bound to) is then required. Set the optional `ROUTER0_PUBLIC_URL` (router0's public base URL, the dashboard, e.g. `https://router0.example.com`; the old name `ROUTER0_DASHBOARD_URL` still works for one release) and every tool result carries `url`, an absolute link to the matching dashboard page; unset, results have no `url`. List tools follow the smallTech agent standard: `limit` defaults to 20 and is at most 50 (`list_models`: at most 200), and results carry `total` and `truncated`. Zer0 admins also get write tools (no `readOnlyHint`, so Zer0 asks the person to confirm first): `create_service_token` (value shown once, only in a DM between the asker and Zer0), `revoke_service_token`, `set_monthly_budget` (token or provider key), `set_provider_priority`, `set_provider_key_status` (enable/disable a key) and `set_model_alias`. They reuse the dashboard API's repositories and each success is audit-logged (`mcp: audit write`: sub, tool, ids; never secrets). No provider key values are returned. Details in `spec/api.md`.
 
 ### Sign-in and identity via Zer0
 
-router0 implements the agent side of the Zer0 identity contract (v1). "Sign in with Google" via Zer0 is the only dashboard sign-in (there is no email/password login, registration or invite), and every `/mcp` tool call needs a valid `X-Zer0-Identity`. The gateway refuses to start unless the issuer, client id, client secret, tenant map and dashboard URL are all set.
+router0 implements the agent side of the Zer0 identity contract (v1). "Sign in with Google" via Zer0 is the only dashboard sign-in (there is no email/password login, registration or invite), and every `/mcp` tool call needs a valid `X-Zer0-Identity`. The gateway refuses to start unless the issuer, client id, client secret, tenant map and public URL are all set.
 
 | Variable (gateway) | Meaning |
 |---|---|
 | `ROUTER0_ZER0_ISSUER` | Zer0's public base URL (OIDC issuer). Discovery and JWKS are read from it (JWKS cached 1 h, refetched once on an unknown `kid`). |
 | `ROUTER0_ZER0_CLIENT_ID` / `ROUTER0_ZER0_CLIENT_SECRET` | router0's OIDC client at Zer0 (`client_id` = `router0`). |
 | `ROUTER0_ZER0_TENANT_ORGS` | Zer0 tenant to router0 org, e.g. `smalltech=<org uuid>` (comma-separated for more). For sign-in it only picks the org a tenant gets when it has none yet; MCP calls need the tenant mapped to `ROUTER0_MCP_ORG`. |
-| `ROUTER0_DASHBOARD_URL` | The dashboard's public URL; the OIDC redirect URI is this plus `/auth/zer0/callback` (override: `ROUTER0_ZER0_REDIRECT_URL`). |
+| `ROUTER0_PUBLIC_URL` | router0's public URL (the dashboard); the OIDC redirect URI is this plus `/auth/zer0/callback` (override: `ROUTER0_ZER0_REDIRECT_URL`). The old name `ROUTER0_DASHBOARD_URL` is read as a fallback for one release. |
 
 **Dashboard sign-in.** The login page shows only "Sign in with Google". The gateway builds the authorization request (code + PKCE S256, `state`, `nonce`, `tenant` when exactly one is mapped), Zer0 redirects to the dashboard's `/auth/zer0/callback`, and the gateway redeems the code server-side with the client secret and verifies the ID token (signature, `iss`, `aud` = client id, `exp`/`iat` with 60 s skew, `nonce`, `email_verified`). The org is the tenant's: router0 orgs belong to Zer0 tenants (`orgs.zer0_tenant`), one org per tenant; a tenant with no org yet gets the one `ROUTER0_ZER0_TENANT_ORGS` names (now linked to it) or a new org named after it. router0 then finds the user by (tenant, Zer0 `sub`), else by verified email (and links it), else creates it without a password, puts it in the tenant's org and issues router0's own session (JWT plus refresh cookie). Platform admin is `users.role = 'admin'`, kept across sign-ins and set in the database. Logout ends the router0 session only.
 
@@ -236,7 +236,7 @@ router0 implements the agent side of the Zer0 identity contract (v1). "Sign in w
 
 **MCP.** Zer0 sends `X-Zer0-Identity` with each `/mcp` call (next to the MCP bearer token). router0 verifies it (`aud` = `router0`, `typ` = `zer0-identity`), maps the tenant to an org, which must be `ROUTER0_MCP_ORG`, and needs at least `viewer` for reads and `admin` for writes (an `editor` is an org admin on the dashboard but cannot change settings through Zer0). A refusal is a tool result with `isError: true` and a plain reason; a call without the header is refused. Tokens are never logged; `sub`, `tenant`, tool and decision are.
 
-**Register at Zer0:** client `router0`, redirect URI `<dashboard URL>/auth/zer0/callback` (production: the value of `ROUTER0_DASHBOARD_URL` plus that path, e.g. `https://router0.smalltech.in/auth/zer0/callback`; locally `http://localhost:3000/auth/zer0/callback`).
+**Register at Zer0:** client `router0`, redirect URI `<dashboard URL>/auth/zer0/callback` (production: the value of `ROUTER0_PUBLIC_URL` plus that path, e.g. `https://router0.smalltech.in/auth/zer0/callback`; locally `http://localhost:3000/auth/zer0/callback`).
 
 ## Layout
 

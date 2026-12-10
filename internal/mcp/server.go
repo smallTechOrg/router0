@@ -38,9 +38,9 @@ type Config struct {
 	Tokens []string
 	// OrgID is the single org every tool call is scoped to.
 	OrgID string
-	// DashboardURL is the dashboard's public base URL (e.g. https://router0.example.com).
+	// PublicURL is router0's public base URL, the dashboard (e.g. https://router0.example.com).
 	// When set, every tool result carries an absolute `url` to the matching page.
-	DashboardURL string
+	PublicURL string
 	// Identity checks the X-Zer0-Identity header on tool calls (Zer0 identity
 	// contract A). Every tool call needs a valid identity; nil refuses them all.
 	// Production uses *zer0.Gate.
@@ -53,7 +53,7 @@ type IdentityChecker interface {
 }
 
 // ConfigFromEnv reads ROUTER0_MCP_TOKEN (comma-separated), ROUTER0_MCP_ORG and the
-// optional ROUTER0_DASHBOARD_URL.
+// optional ROUTER0_PUBLIC_URL (old name ROUTER0_DASHBOARD_URL read as a fallback).
 // No token means disabled with no error; a token without an org is an error.
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	var c Config
@@ -63,7 +63,7 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		}
 	}
 	c.OrgID = strings.TrimSpace(getenv("ROUTER0_MCP_ORG"))
-	c.DashboardURL = strings.TrimSpace(getenv("ROUTER0_DASHBOARD_URL"))
+	c.PublicURL = zer0.PublicURL(getenv)
 	if len(c.Tokens) > 0 && c.OrgID == "" {
 		return Config{}, errors.New("ROUTER0_MCP_ORG is required when ROUTER0_MCP_TOKEN is set")
 	}
@@ -80,7 +80,7 @@ type Server struct {
 
 // New builds the server over a data store.
 func New(cfg Config, store Store) *Server {
-	ln := newLinks(cfg.DashboardURL)
+	ln := newLinks(cfg.PublicURL)
 	s := &Server{cfg: cfg, links: ln, tools: buildTools(store, ln)}
 	for _, t := range cfg.Tokens {
 		s.hashes = append(s.hashes, sha256.Sum256([]byte(t)))

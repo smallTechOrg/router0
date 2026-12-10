@@ -31,6 +31,8 @@ type Store interface {
 	Latency(ctx context.Context, orgID string, from, to time.Time, groupBy string, f UsageFilter, limit int) ([]analytics.Stats, bool, error)
 	// MatchedTokens lists the service-token names a token filter matches.
 	MatchedTokens(ctx context.Context, orgID, name string) ([]string, error)
+	// TokenIDs maps service-token names to a token id (for links to the token's page).
+	TokenIDs(ctx context.Context, orgID string) (map[string]string, error)
 	// KeyBurn returns, per provider key id, the estimated cost of successful requests in [from, to).
 	KeyBurn(ctx context.Context, orgID string, from, to time.Time) (map[string]KeyBurn, error)
 }
@@ -105,7 +107,9 @@ type ReliabilityResult struct {
 	// AttemptDetails: failed/skipped upstream attempts per provider, provider
 	// model, error type, HTTP status and provider error code.
 	AttemptDetails []analytics.Failure
-	Truncated      bool
+	// Total counts every matching row per list (before the limit).
+	Total     map[string]int
+	Truncated bool
 }
 
 // ModelReliability is one model-and-provider's failed requests.
@@ -158,12 +162,15 @@ type UsageRow struct {
 	// UnpricedRequests had tokens but no known price: their cost is missing from
 	// estimated_cost_usd (not zero). Say so when it is not 0.
 	UnpricedRequests int64 `json:"unpriced_requests"`
+	// URL links to the group's own dashboard page (service tokens: the token's analytics page).
+	URL string `json:"url,omitempty"`
 }
 
 type UsageResult struct {
 	Rows      []UsageRow
-	Total     UsageRow
-	Truncated bool // more groups existed than limit
+	Totals    UsageRow // sums over every matching request
+	Count     int      // groups that matched (before the limit)
+	Truncated bool     // more groups existed than limit
 }
 
 type tool struct {
@@ -198,16 +205,19 @@ func failed(name string, err error) error {
 	return userError("router0 could not read this data right now; try again later")
 }
 
+// List limits (agent standard): `limit` defaults to 20 and is at most 50; every list
+// result has `total` (all matches) and `truncated`. The model list is the documented
+// exception (hundreds of models): default 50, at most 200.
 const (
+	defaultLimit   = 20
+	maxLimit       = 50
+	defaultModels  = 50
 	maxModels      = 200
-	maxUsageRow    = 100
-	maxKeys        = 200
 	maxSpanDays    = 92  // longest custom range
 	maxHourlySpan  = 7   // days; hourly buckets only up to this span
 	autoHourlySpan = 48  // hours; bucket=auto picks hourly up to this span
 	maxFilterLen   = 200 // token/model/provider filter length
 	burnWindowDays = 7   // run-out estimate looks at this many days of spend
-	maxReliability = 50
 )
 
 // now is the clock (replaced in tests).
@@ -223,7 +233,42 @@ const (
 	pageRouting   = "/dashboard/routing"
 	pageRequests  = "/dashboard/requests"
 	pageAnalytics = "/dashboard/analytics"
+	pageAgent     = "/dashboard/analytics/agents/" // + service token id
 )
+
+// limitProp is the standard `limit` argument of a list tool.
+func limitProp(what string) map[string]any {
+	return map[string]any{"type": "integer", "minimum": 1, "maximum": maxLimit,
+		"description": fmt.Sprintf("Max %s to return (default %d, at most %d). `total` says how many matched; `truncated` is true when more matched than were returned.", what, defaultLimit, maxLimit)}
+}
+
+// checkLimit applies the default and the bounds of a list tool's `limit`.
+func checkLimit(n *int, def, max int) error {
+	if *n == 0 {
+		*n = def
+	}
+	if *n < 1 || *n > max {
+		return userError(fmt.Sprintf("limit must be between 1 and %d", max))
+	}
+	return nil
+}
+
+// tokenLinks returns name -> link to the token's analytics page, nil without a public URL.
+func tokenLinks(ctx context.Context, st Store, ln links, org string) map[string]string {
+	if ln.base == "" {
+		return nil
+	}
+	ids, err := st.TokenIDs(ctx, org)
+	if err != nil {
+		slog.Warn("mcp: token ids for links", "error", err)
+		return nil
+	}
+	out := make(map[string]string, len(ids))
+	for name, id := range ids {
+		out[name] = ln.base + pageAgent + url.PathEscape(id)
+	}
+	return out
+}
 
 // links builds absolute dashboard URLs; the zero value yields none.
 type links struct{ base string }
@@ -236,7 +281,7 @@ func newLinks(raw string) links {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
-		slog.Warn("mcp: ROUTER0_DASHBOARD_URL is not an absolute http(s) URL; results will carry no dashboard links")
+		slog.Warn("mcp: ROUTER0_PUBLIC_URL is not an absolute http(s) URL; results will carry no dashboard links")
 		return links{}
 	}
 	return links{base: raw}
@@ -492,11 +537,11 @@ func buildTools(st Store, ln links) []tool {
 			Description: "List the models router0 can currently serve for our org: chat models (kind 'chat', POST /v1/chat/completions) and embedding models (kind 'embedding', POST /v1/embeddings), " +
 				"with canonical name, the providers behind it, and aliases with their kind, routing steps and strategy. Narrow with `kind`. " +
 				"Use for 'which models do we have / can we use X through router0'. Use router0 for LLM gateway, model access, usage, spend and credits questions; " +
-				"it knows nothing about documentation (use the docs agent) or other systems. Returns at most 200 models; narrow with `query`." + linkNote + " (Catalog page.)",
+				"it knows nothing about documentation (use the docs agent) or other systems. Returns up to `limit` models (default 50, at most 200); `total` says how many matched and `truncated` whether more did; narrow with `query`." + linkNote + " (Catalog page.)",
 			InputSchema: obj(map[string]any{
 				"query": map[string]any{"type": "string", "description": "Case-insensitive substring of the model name, e.g. 'claude' or 'llama'."},
 				"kind":  map[string]any{"type": "string", "enum": []string{"chat", "embedding"}, "description": "Only chat or only embedding models and aliases (default: both)."},
-				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": maxModels, "description": "Max models to return (default 50)."},
+				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": maxModels, "description": fmt.Sprintf("Max models to return (default %d, at most %d: there are hundreds of models).", defaultModels, maxModels)},
 			}),
 			Run: func(ctx context.Context, org string, raw json.RawMessage) (any, error) {
 				var a struct {
@@ -510,11 +555,8 @@ func buildTools(st Store, ln links) []tool {
 				if a.Kind != "" && a.Kind != "chat" && a.Kind != "embedding" {
 					return nil, userError("kind must be chat or embedding")
 				}
-				if a.Limit == 0 {
-					a.Limit = 50
-				}
-				if a.Limit < 1 || a.Limit > maxModels {
-					return nil, userError(fmt.Sprintf("limit must be between 1 and %d", maxModels))
+				if err := checkLimit(&a.Limit, defaultModels, maxModels); err != nil {
+					return nil, err
 				}
 				ms, err := st.Models(ctx, org, strings.TrimSpace(a.Query))
 				if err != nil {
@@ -546,8 +588,17 @@ func buildTools(st Store, ln links) []tool {
 				"and this month's estimated spend per provider. Never returns key values. Use for 'which providers do we use / is a provider key failing'. " +
 				"For per-key remaining balance and run-out estimates use get_credits; for spend over a period use get_usage; for provider errors and latency use get_reliability." +
 				linkNote + " (Provider Keys page.)",
-			InputSchema: obj(map[string]any{}),
-			Run: func(ctx context.Context, org string, _ json.RawMessage) (any, error) {
+			InputSchema: obj(map[string]any{"limit": limitProp("providers")}),
+			Run: func(ctx context.Context, org string, raw json.RawMessage) (any, error) {
+				var a struct {
+					Limit int `json:"limit"`
+				}
+				if err := decode(raw, &a); err != nil {
+					return nil, err
+				}
+				if err := checkLimit(&a.Limit, defaultLimit, maxLimit); err != nil {
+					return nil, err
+				}
 				ks, err := st.Keys(ctx, org)
 				if err != nil {
 					return nil, failed("list_providers", err)
@@ -574,11 +625,15 @@ func buildTools(st Store, ln links) []tool {
 					p.MonthSpendUSD += k.MonthSpendUSD
 				}
 				sort.Strings(order)
+				total := len(order)
+				if total > a.Limit {
+					order = order[:a.Limit]
+				}
 				out := make([]prov, 0, len(order))
 				for _, n := range order {
 					out = append(out, *idx[n])
 				}
-				return ln.add(map[string]any{"providers": out, "month": now().Format("2006-01")}, "url", pageProviders), nil
+				return ln.add(map[string]any{"providers": out, "month": now().Format("2006-01"), "total": total, "truncated": total > len(out)}, "url", pageProviders), nil
 			},
 		},
 		{
@@ -588,8 +643,17 @@ func buildTools(st Store, ln links) []tool {
 				"always present it as an estimate and see `runout_method`. Only OpenRouter reports a live balance; other providers show no balance " +
 				"(remaining_usd null, runout_estimate null) and only budget/spend. Use for 'how many credits are left / when do we run out / are we about to run out'. " +
 				"Balances are polled periodically, see balance_polled_at for freshness." + linkNote + " (Provider Keys page.)",
-			InputSchema: obj(map[string]any{}),
-			Run: func(ctx context.Context, org string, _ json.RawMessage) (any, error) {
+			InputSchema: obj(map[string]any{"limit": limitProp("provider keys")}),
+			Run: func(ctx context.Context, org string, raw json.RawMessage) (any, error) {
+				var a struct {
+					Limit int `json:"limit"`
+				}
+				if err := decode(raw, &a); err != nil {
+					return nil, err
+				}
+				if err := checkLimit(&a.Limit, defaultLimit, maxLimit); err != nil {
+					return nil, err
+				}
 				ks, err := st.Keys(ctx, org)
 				if err != nil {
 					return nil, failed("get_credits", err)
@@ -599,9 +663,9 @@ func buildTools(st Store, ln links) []tool {
 				if err != nil {
 					return nil, failed("get_credits", err)
 				}
-				truncated := len(ks) > maxKeys
-				if truncated {
-					ks = ks[:maxKeys]
+				total := len(ks)
+				if total > a.Limit {
+					ks = ks[:a.Limit]
 				}
 				type row struct {
 					KeyInfo
@@ -611,25 +675,25 @@ func buildTools(st Store, ln links) []tool {
 				for _, k := range ks {
 					out = append(out, row{KeyInfo: k, Runout: estimateRunout(k, burn[k.ID], at)})
 				}
-				return ln.add(map[string]any{"keys": out, "truncated": truncated, "runout_method": runoutMethod}, "url", pageProviders), nil
+				return ln.add(map[string]any{"keys": out, "total": total, "truncated": total > len(out), "runout_method": runoutMethod}, "url", pageProviders), nil
 			},
 		},
 		{
 			Name: "get_usage",
 			Description: "Usage and estimated spend (USD) from router0's request log for a period, grouped by model, service token NAME (which app/agent called; never token values), provider, alias or kind (chat vs embedding requests). " +
-				"Returns request/error counts, input/output tokens, estimated cost and `unpriced_requests` per group plus totals, top groups by cost (max 100). " +
+				"Returns request/error counts, input/output tokens, estimated cost and `unpriced_requests` per group plus `totals` (all matching requests), top groups by cost (`limit`, default 20, at most 50; `total` = how many groups matched, `truncated` = more did). " +
 				"Time window: a named `period` ('7d' = this week, 'yesterday', 'this_month', ...), or a custom `from`/`to` range (max 92 days). Narrow with `token`, `model`, `provider`, `alias` or `kind`; " +
 				"e.g. 'what did sales0 spend this week?' = token='sales0', period='7d' (group_by=model shows it per model). " +
 				"Use for 'how much did we spend on X', 'which model/app costs most', 'what did app Y spend last week', 'how many requests this week'. " +
 				"For a per-day or per-hour trend use get_usage_timeseries. Costs are router0's estimates (provider-reported cost, else the provider's list price, else router0's price table), not provider invoices; " +
 				"unpriced_requests had no known price, so their cost is missing, not zero: mention it when it is not 0." +
-				linkNote + " (Costs page; with group_by=token also `tokens_url`, the Service tokens page.)",
+				linkNote + " (Costs page; with group_by=token also `tokens_url`, the Service tokens page, and each group's `url`, that token's analytics page.)",
 			InputSchema: obj(filterProps(windowProps(map[string]any{
 				"group_by": map[string]any{
 					"type": "string", "enum": []string{"model", "token", "provider", "alias", "kind"},
 					"description": "How to group rows. Default model. 'token' groups by service-token name (one per calling app); 'kind' splits chat from embedding requests.",
 				},
-				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": maxUsageRow, "description": "Max groups (default 20)."},
+				"limit": limitProp("groups"),
 			}))),
 			Run: func(ctx context.Context, org string, raw json.RawMessage) (any, error) {
 				var a struct {
@@ -644,11 +708,8 @@ func buildTools(st Store, ln links) []tool {
 				if a.GroupBy == "" {
 					a.GroupBy = "model"
 				}
-				if a.Limit == 0 {
-					a.Limit = 20
-				}
-				if a.Limit < 1 || a.Limit > maxUsageRow {
-					return nil, userError(fmt.Sprintf("limit must be between 1 and %d", maxUsageRow))
+				if err := checkLimit(&a.Limit, defaultLimit, maxLimit); err != nil {
+					return nil, err
 				}
 				if a.GroupBy != "model" && a.GroupBy != "token" && a.GroupBy != "provider" && a.GroupBy != "alias" && a.GroupBy != "kind" {
 					return nil, userError("group_by must be one of: model, token, provider, alias, kind")
@@ -668,9 +729,16 @@ func buildTools(st Store, ln links) []tool {
 				if res.Rows == nil {
 					res.Rows = []UsageRow{}
 				}
+				if a.GroupBy == "token" {
+					tl := tokenLinks(ctx, st, ln, org)
+					for i := range res.Rows {
+						res.Rows[i].URL = tl[res.Rows[i].Key]
+					}
+				}
 				out := map[string]any{
 					"period": label, "from": from.Format(time.RFC3339), "to": to.Format(time.RFC3339),
-					"group_by": a.GroupBy, "filters": f.asMap(), "groups": res.Rows, "total": res.Total, "truncated": res.Truncated,
+					"group_by": a.GroupBy, "filters": f.asMap(), "groups": res.Rows, "totals": res.Totals,
+					"total": res.Count, "truncated": res.Truncated,
 				}
 				if a.GroupBy == "token" || f.Token != "" {
 					ln.add(out, "tokens_url", pageTokens)
@@ -682,7 +750,7 @@ func buildTools(st Store, ln links) []tool {
 		{
 			Name: "get_usage_timeseries",
 			Description: "Usage and estimated spend (USD) over time from router0's request log: one row per UTC day, or per hour for short ranges, oldest first, " +
-				"each with request/error counts, input/output tokens and estimated cost, plus totals. Empty buckets are included as zeros. " +
+				"each with request/error counts, input/output tokens and estimated cost, plus `totals`. Empty buckets are included as zeros (`total` = number of buckets; never truncated). " +
 				"Time window: a named `period` or a custom `from`/`to` range (max 92 days). `bucket` is auto by default (hourly up to 48 hours, else daily); " +
 				"hourly is allowed up to 7 days, so at most 169 hourly or 93 daily rows. Narrow with `token` (service-token/app name), `model`, `provider`, `alias` or `kind`. " +
 				"Use for 'how did spend change day by day', 'when did the spike happen', 'requests per hour today', 'daily spend of app X this month'. " +
@@ -719,18 +787,19 @@ func buildTools(st Store, ln links) []tool {
 					return nil, failed("get_usage_timeseries", err)
 				}
 				points := fillSeries(got, from, to, bucket)
-				total := UsageRow{Key: "total"}
+				totals := UsageRow{Key: "total"}
 				for _, p := range points {
-					total.Requests += p.Requests
-					total.Errors += p.Errors
-					total.InputTokens += p.InputTokens
-					total.OutputTokens += p.OutputTokens
-					total.EstimatedCostUSD += p.EstimatedCostUSD
-					total.UnpricedRequests += p.UnpricedRequests
+					totals.Requests += p.Requests
+					totals.Errors += p.Errors
+					totals.InputTokens += p.InputTokens
+					totals.OutputTokens += p.OutputTokens
+					totals.EstimatedCostUSD += p.EstimatedCostUSD
+					totals.UnpricedRequests += p.UnpricedRequests
 				}
 				out := map[string]any{
 					"period": label, "from": from.Format(time.RFC3339), "to": to.Format(time.RFC3339),
-					"bucket": bucket, "filters": f.asMap(), "buckets": points, "total": total,
+					"bucket": bucket, "filters": f.asMap(), "buckets": points, "totals": totals,
+					"total": len(points), "truncated": false,
 				}
 				matchedTokens(ctx, st, org, f, out)
 				return ln.add(out, "url", pageAnalytics), nil
@@ -748,9 +817,10 @@ func buildTools(st Store, ln links) []tool {
 				"and `error_message`: the provider's own error text from the group's latest attempt, e.g. which parameter it rejected). " +
 				"Time window: a named `period` (default 7d here; 'yesterday' for yesterday) or a custom `from`/`to` range (max 92 days). Narrow with `token`, `model`, `provider` (the attempt's provider for attempt lists) or `alias`. " +
 				"Use for 'which model failed most yesterday', 'is provider X failing', 'why are requests erroring', 'how often do we fail over'. For latency per model use get_latency. " +
+				"Each list holds at most `limit` rows (default 20, at most 50); `total` gives each list's full row count and `truncated` is true when any list was cut. " +
 				"Prompts are not stored; provider error messages are stored truncated (500 chars) with key-like strings redacted." + linkNote + " (Analytics page; `requests_url` is the Requests page with each failover trail.)",
 			InputSchema: obj(filterProps(windowProps(map[string]any{
-				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": maxReliability, "description": "Max rows per list (default 20)."},
+				"limit": limitProp("rows per list"),
 			}))),
 			Run: func(ctx context.Context, org string, raw json.RawMessage) (any, error) {
 				var a struct {
@@ -761,11 +831,8 @@ func buildTools(st Store, ln links) []tool {
 				if err := decode(raw, &a); err != nil {
 					return nil, err
 				}
-				if a.Limit == 0 {
-					a.Limit = 20
-				}
-				if a.Limit < 1 || a.Limit > maxReliability {
-					return nil, userError(fmt.Sprintf("limit must be between 1 and %d", maxReliability))
+				if err := checkLimit(&a.Limit, defaultLimit, maxLimit); err != nil {
+					return nil, err
 				}
 				if a.Period == "" && strings.TrimSpace(a.From) == "" && strings.TrimSpace(a.To) == "" {
 					a.Period = "7d"
@@ -797,13 +864,17 @@ func buildTools(st Store, ln links) []tool {
 				if res.Failures == nil {
 					res.Failures = []AttemptFailure{}
 				}
+				if res.Total == nil {
+					res.Total = map[string]int{}
+				}
 				if res.Summary.Requests > 0 {
 					res.Summary.ErrorRate = round(float64(res.Summary.Errors)/float64(res.Summary.Requests), 4)
 				}
 				out := map[string]any{
 					"period": label, "from": from.Format(time.RFC3339), "to": to.Format(time.RFC3339), "filters": f.asMap(),
 					"summary": res.Summary, "final_errors": res.FinalErrors, "providers": res.Providers,
-					"attempt_failures": res.Failures, "models": res.Models, "attempt_details": res.AttemptDetails, "truncated": res.Truncated,
+					"attempt_failures": res.Failures, "models": res.Models, "attempt_details": res.AttemptDetails,
+					"total": res.Total, "truncated": res.Truncated,
 				}
 				matchedTokens(ctx, st, org, f, out)
 				ln.add(out, "requests_url", pageRequests)
@@ -817,13 +888,14 @@ func buildTools(st Store, ln links) []tool {
 				"only streamed requests have it; null when there were none), with request/error counts. Slowest p95 first. " +
 				"Use for 'how slow is gemini-4-argon on Mesh?' (model='gemini-4-argon', provider='meshapi'), 'which model is fastest', 'is Anthropic slower than Mesh'. " +
 				"Time window: a named `period` (default 7d) or a custom `from`/`to` range (max 92 days). Narrow with `token`, `model`, `provider` or `alias`. " +
-				"Latency is measured by router0 from receiving the request to the last byte (streams) or the full response, including failover attempts." + linkNote + " (Analytics page.)",
+				"Latency is measured by router0 from receiving the request to the last byte (streams) or the full response, including failover attempts. " +
+				"Returns up to `limit` rows (default 20, at most 50); `total` = rows that matched, `truncated` = more did." + linkNote + " (Analytics page; with group_by=token each row's `url` is that token's analytics page.)",
 			InputSchema: obj(filterProps(windowProps(map[string]any{
 				"group_by": map[string]any{
 					"type": "string", "enum": []string{"model_provider", "model", "provider", "token", "alias"},
 					"description": "How to group rows. Default model_provider ('<model> @ <provider>').",
 				},
-				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": maxReliability, "description": "Max rows (default 20)."},
+				"limit": limitProp("rows"),
 			}))),
 			Run: func(ctx context.Context, org string, raw json.RawMessage) (any, error) {
 				var a struct {
@@ -843,11 +915,8 @@ func buildTools(st Store, ln links) []tool {
 				default:
 					return nil, userError("group_by must be one of: model_provider, model, provider, token, alias")
 				}
-				if a.Limit == 0 {
-					a.Limit = 20
-				}
-				if a.Limit < 1 || a.Limit > maxReliability {
-					return nil, userError(fmt.Sprintf("limit must be between 1 and %d", maxReliability))
+				if err := checkLimit(&a.Limit, defaultLimit, maxLimit); err != nil {
+					return nil, err
 				}
 				if a.Period == "" && strings.TrimSpace(a.From) == "" && strings.TrimSpace(a.To) == "" {
 					a.Period = "7d"
@@ -871,6 +940,7 @@ func buildTools(st Store, ln links) []tool {
 					StreamedRequests int64                 `json:"streamed_requests"`
 					LatencyMs        analytics.Percentiles `json:"latency_ms"`
 					TTFTMs           analytics.Percentiles `json:"ttft_ms"`
+					URL              string                `json:"url,omitempty"`
 				}
 				out := make([]row, 0, len(rows))
 				for _, r := range rows {
@@ -883,13 +953,19 @@ func buildTools(st Store, ln links) []tool {
 					return *p.P95
 				}
 				sort.SliceStable(out, func(i, j int) bool { return p95(out[i].LatencyMs) > p95(out[j].LatencyMs) })
-				truncated := len(out) > a.Limit
-				if truncated {
+				total := len(out)
+				if total > a.Limit {
 					out = out[:a.Limit]
+				}
+				if a.GroupBy == "token" {
+					tl := tokenLinks(ctx, st, ln, org)
+					for i := range out {
+						out[i].URL = tl[out[i].Key]
+					}
 				}
 				res := map[string]any{
 					"period": label, "from": from.Format(time.RFC3339), "to": to.Format(time.RFC3339), "filters": f.asMap(),
-					"group_by": a.GroupBy, "rows": out, "truncated": truncated,
+					"group_by": a.GroupBy, "rows": out, "total": total, "truncated": total > len(out),
 				}
 				matchedTokens(ctx, st, org, f, res)
 				return ln.add(res, "url", pageAnalytics), nil

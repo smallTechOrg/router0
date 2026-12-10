@@ -26,6 +26,10 @@ type fakeStore struct {
 	storeCalls int
 }
 
+func (f *fakeStore) TokenIDs(_ context.Context, org string) (map[string]string, error) {
+	return map[string]string{"m": "22222222-2222-2222-2222-222222222222", "gemini-4-argon @ meshapi": "33333333-3333-3333-3333-333333333333"}, f.err
+}
+
 func (f *fakeStore) Models(_ context.Context, org, q string) ([]ModelInfo, error) {
 	f.gotOrg = org
 	if f.err != nil {
@@ -93,7 +97,7 @@ func (f *fakeStore) Usage(_ context.Context, org string, from, to time.Time, gro
 	if f.err != nil {
 		return UsageResult{}, f.err
 	}
-	return UsageResult{Rows: []UsageRow{{Key: "m", Requests: 2, EstimatedCostUSD: 1}}, Total: UsageRow{Key: "total", Requests: 2, EstimatedCostUSD: 1}}, nil
+	return UsageResult{Rows: []UsageRow{{Key: "m", Requests: 2, EstimatedCostUSD: 1}}, Totals: UsageRow{Key: "total", Requests: 2, EstimatedCostUSD: 1}, Count: 1}, nil
 }
 
 const org = "11111111-1111-1111-1111-111111111111"
@@ -109,7 +113,7 @@ func (allowAll) Check(context.Context, string, string, string) zer0.Decision {
 }
 
 func newSrv(st *fakeStore) *Server {
-	return New(Config{Tokens: []string{"tok-a", "tok-b"}, OrgID: org, DashboardURL: dash + "/", Identity: allowAll{}}, st)
+	return New(Config{Tokens: []string{"tok-a", "tok-b"}, OrgID: org, PublicURL: dash + "/", Identity: allowAll{}}, st)
 }
 
 // fixedNow pins the tools' clock for a test.
@@ -183,12 +187,22 @@ func TestConfigFromEnv(t *testing.T) {
 		t.Fatal("token without org must error")
 	}
 	c, err := ConfigFromEnv(env(map[string]string{"ROUTER0_MCP_TOKEN": " a, b ,", "ROUTER0_MCP_ORG": org}))
-	if err != nil || len(c.Tokens) != 2 || c.Tokens[1] != "b" || c.DashboardURL != "" {
+	if err != nil || len(c.Tokens) != 2 || c.Tokens[1] != "b" || c.PublicURL != "" {
 		t.Fatalf("%v %v", c, err)
 	}
-	c, _ = ConfigFromEnv(env(map[string]string{"ROUTER0_MCP_TOKEN": "a", "ROUTER0_MCP_ORG": org, "ROUTER0_DASHBOARD_URL": " https://d.example.com "}))
-	if c.DashboardURL != "https://d.example.com" {
-		t.Fatalf("dashboard url: %q", c.DashboardURL)
+	c, _ = ConfigFromEnv(env(map[string]string{"ROUTER0_MCP_TOKEN": "a", "ROUTER0_MCP_ORG": org, "ROUTER0_PUBLIC_URL": " https://d.example.com/ "}))
+	if c.PublicURL != "https://d.example.com" {
+		t.Fatalf("public url: %q", c.PublicURL)
+	}
+	// The old name is read as a fallback for one release; the new one wins.
+	c, _ = ConfigFromEnv(env(map[string]string{"ROUTER0_MCP_TOKEN": "a", "ROUTER0_MCP_ORG": org, "ROUTER0_DASHBOARD_URL": " https://old.example.com "}))
+	if c.PublicURL != "https://old.example.com" {
+		t.Fatalf("fallback url: %q", c.PublicURL)
+	}
+	c, _ = ConfigFromEnv(env(map[string]string{"ROUTER0_MCP_TOKEN": "a", "ROUTER0_MCP_ORG": org,
+		"ROUTER0_DASHBOARD_URL": "https://old.example.com", "ROUTER0_PUBLIC_URL": "https://new.example.com"}))
+	if c.PublicURL != "https://new.example.com" {
+		t.Fatalf("new name must win: %q", c.PublicURL)
 	}
 }
 
@@ -325,8 +339,15 @@ func TestToolCallsHappy(t *testing.T) {
 		t.Errorf("credits: %v", k)
 	}
 	u := call(t, s, "get_usage", `{"period":"last_month","group_by":"token","limit":5}`)["structuredContent"].(map[string]any)
-	if u["group_by"] != "token" || u["total"].(map[string]any)["requests"].(float64) != 2 {
+	if u["group_by"] != "token" || u["totals"].(map[string]any)["requests"].(float64) != 2 || u["total"].(float64) != 1 || u["truncated"] != false {
 		t.Errorf("usage: %v", u)
+	}
+	// Each service-token group links to that token's analytics page.
+	if g := u["groups"].([]any)[0].(map[string]any); g["url"] != dash+"/dashboard/analytics/agents/22222222-2222-2222-2222-222222222222" {
+		t.Errorf("token group url: %v", g)
+	}
+	if g := sc(t, s, "get_usage", `{}`)["groups"].([]any)[0].(map[string]any); g["url"] != nil {
+		t.Errorf("model groups have no page: %v", g)
 	}
 	// no arguments at all is fine
 	if r := call(t, s, "get_usage", `null`); r["isError"] == true {
@@ -338,12 +359,15 @@ func TestToolCallErrors(t *testing.T) {
 	st := &fakeStore{}
 	s := newSrv(st)
 	for name, c := range map[string][2]string{
-		"bad period":  {"get_usage", `{"period":"forever"}`},
-		"bad group":   {"get_usage", `{"group_by":"org"}`},
-		"big limit":   {"get_usage", `{"limit":1000}`},
-		"bad type":    {"list_models", `{"limit":"x"}`},
-		"models big":  {"list_models", `{"limit":201}`},
-		"unknown arg": {"list_models", `{"limit":3,"org_id":"x"}`},
+		"bad period":    {"get_usage", `{"period":"forever"}`},
+		"bad group":     {"get_usage", `{"group_by":"org"}`},
+		"big limit":     {"get_usage", `{"limit":51}`},
+		"providers big": {"list_providers", `{"limit":51}`},
+		"credits big":   {"get_credits", `{"limit":51}`},
+		"latency big":   {"get_latency", `{"limit":51}`},
+		"bad type":      {"list_models", `{"limit":"x"}`},
+		"models big":    {"list_models", `{"limit":201}`},
+		"unknown arg":   {"list_models", `{"limit":3,"org_id":"x"}`},
 	} {
 		r := call(t, s, c[0], c[1])
 		if name == "unknown arg" {
@@ -418,7 +442,7 @@ func TestDashboardLinks(t *testing.T) {
 	}
 	// unset or unusable dashboard URL: no url field at all
 	for _, bad := range []string{"", "dash.example.com", "javascript:alert(1)", "ftp://x", "https://x/?a=b"} {
-		s := New(Config{Tokens: []string{"tok-a"}, OrgID: org, DashboardURL: bad, Identity: allowAll{}}, &fakeStore{})
+		s := New(Config{Tokens: []string{"tok-a"}, OrgID: org, PublicURL: bad, Identity: allowAll{}}, &fakeStore{})
 		for name := range want {
 			got := sc(t, s, name, `{"group_by":"token"}`)
 			if _, ok := got["url"]; ok {
@@ -509,8 +533,11 @@ func TestUsageTimeseries(t *testing.T) {
 	if d := b[6].(map[string]any); d["errors"].(float64) != 1 || d["estimated_cost_usd"].(float64) != 1.5 {
 		t.Errorf("bucket: %v", d)
 	}
-	if tot := r["total"].(map[string]any); tot["requests"].(float64) != 4 || tot["estimated_cost_usd"].(float64) != 2 {
-		t.Errorf("total: %v", tot)
+	if tot := r["totals"].(map[string]any); tot["requests"].(float64) != 4 || tot["estimated_cost_usd"].(float64) != 2 {
+		t.Errorf("totals: %v", tot)
+	}
+	if r["total"].(float64) != 8 || r["truncated"] != false {
+		t.Errorf("total/truncated: %v %v", r["total"], r["truncated"])
 	}
 	if st.gotFilter.Token != "billing-app" || st.gotOrg != org {
 		t.Errorf("filter %+v org %s", st.gotFilter, st.gotOrg)
@@ -577,6 +604,11 @@ func TestReliability(t *testing.T) {
 	}
 	if r = sc(t, s, "get_reliability", `{"from":"2026-03-10","to":"2026-03-11"}`); r["period"] != "custom" || r["to"] != "2026-03-12T00:00:00Z" {
 		t.Errorf("custom: %v", r)
+	}
+	if tot, ok := r["total"].(map[string]any); !ok || r["truncated"] != false {
+		t.Errorf("total/truncated: %v %v", r["total"], r["truncated"])
+	} else if _, ok := tot["final_errors"]; !ok && len(tot) != 0 {
+		t.Errorf("total: %v", tot)
 	}
 	if got := errText(t, s, "get_reliability", `{"limit":51}`); !strings.Contains(got, "between 1 and 50") {
 		t.Errorf("limit: %q", got)
@@ -692,5 +724,74 @@ func TestAnalyticsQuestions(t *testing.T) {
 	}
 	if errText(t, s, "get_latency", `{"group_by":"nope"}`) == "" {
 		t.Fatal("bad group_by")
+	}
+}
+
+// TestListConventions: the agent standard's list rules. Every read tool carries
+// readOnlyHint; every list result has `total` and `truncated`; `limit` defaults to
+// 20 and is at most 50, except the model list (at most 200).
+func TestListConventions(t *testing.T) {
+	s := newSrv(&fakeStore{})
+	for _, name := range []string{"list_models", "list_providers", "get_credits", "get_usage", "get_usage_timeseries", "get_reliability", "get_latency"} {
+		got := sc(t, s, name, `{}`)
+		if _, ok := got["total"]; !ok {
+			t.Errorf("%s: no total", name)
+		}
+		if _, ok := got["truncated"].(bool); !ok {
+			t.Errorf("%s: no truncated", name)
+		}
+	}
+	p := sc(t, s, "list_providers", `{"limit":1}`)
+	if p["total"].(float64) != 2 || p["truncated"] != true || len(p["providers"].([]any)) != 1 {
+		t.Errorf("providers limit: %v", p)
+	}
+	c := sc(t, s, "get_credits", `{"limit":2}`)
+	if c["total"].(float64) != 3 || c["truncated"] != true || len(c["keys"].([]any)) != 2 {
+		t.Errorf("credits limit: %v", c)
+	}
+	l := sc(t, s, "get_latency", `{"limit":1}`)
+	if l["total"].(float64) != 2 || l["truncated"] != true || len(l["rows"].([]any)) != 1 {
+		t.Errorf("latency limit: %v", l)
+	}
+	rows := sc(t, s, "get_latency", `{"group_by":"token"}`)["rows"].([]any)
+	if r := rows[1].(map[string]any); r["url"] != dash+"/dashboard/analytics/agents/33333333-3333-3333-3333-333333333333" {
+		t.Errorf("latency token url: %v", r)
+	}
+	if r := rows[0].(map[string]any); r["url"] != nil {
+		t.Errorf("unknown token: no url: %v", r)
+	}
+	sc(t, s, "list_models", `{"limit":200}`)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	req.Header.Set("Authorization", "Bearer tok-a")
+	s.ServeHTTP(w, req)
+	var out struct {
+		Result struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				Annotations map[string]any `json:"annotations"`
+				InputSchema map[string]any `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || len(out.Result.Tools) == 0 {
+		t.Fatalf("tools/list: %v %s", err, w.Body.String())
+	}
+	for _, tl := range out.Result.Tools {
+		if tl.Annotations["readOnlyHint"] != true {
+			t.Errorf("%s: read tool without readOnlyHint", tl.Name)
+		}
+		lim, ok := tl.InputSchema["properties"].(map[string]any)["limit"].(map[string]any)
+		if !ok {
+			continue
+		}
+		want := float64(maxLimit)
+		if tl.Name == "list_models" {
+			want = maxModels
+		}
+		if lim["maximum"] != want {
+			t.Errorf("%s: limit maximum %v, want %v", tl.Name, lim["maximum"], want)
+		}
 	}
 }

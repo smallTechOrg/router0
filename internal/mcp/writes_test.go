@@ -83,7 +83,7 @@ func newWriteEnv(t *testing.T) *writeEnv {
 	e.is = fakezer0.New(t)
 	prov := zer0.NewProvider(e.is.URL, nil)
 	gate := &zer0.Gate{Provider: prov, Config: zer0.Config{Issuer: e.is.URL, TenantOrgs: map[string]string{"smalltech": e.org}}, OrgID: e.org}
-	e.srv = New(Config{Tokens: []string{"tok-a"}, OrgID: e.org, DashboardURL: dash, Identity: gate},
+	e.srv = New(Config{Tokens: []string{"tok-a"}, OrgID: e.org, PublicURL: dash, Identity: gate},
 		NewPGStore(pool, e.catalog, e.keys)).
 		WithWriter(NewPGWriter(pool, WriteDeps{
 			Tokens: e.tokens, TokenBudgets: tokens.NewBudgetGuard(pool, 0), Keys: e.keys,

@@ -36,7 +36,9 @@ jobs:
       DB_MAX_CONNS: ${{ vars.ROUTER0_DB_MAX_CONNS }}
       # Public URLs: always the domains (deploys pass --no-default-url, so there is no run.app URL).
       GATEWAY_URL: ${{ vars.ROUTER0_GATEWAY_URL || 'https://api.router0.smalltech.in' }}
-      DASH_URL: ${{ vars.ROUTER0_DASHBOARD_URL || 'https://router0.smalltech.in' }}
+      # ROUTER0_PUBLIC_URL: the dashboard, router0's public base URL (old repo variable name
+      # ROUTER0_DASHBOARD_URL still read as a fallback for one release).
+      DASH_URL: ${{ vars.ROUTER0_PUBLIC_URL || vars.ROUTER0_DASHBOARD_URL || 'https://router0.smalltech.in' }}
       MCP_ORG: ${{ vars.ROUTER0_MCP_ORG }}   # org id the read-only MCP token is bound to (required with ROUTER0_MCP_TOKEN)
       # Zer0 identity (required: Google via Zer0 is the only sign-in and every MCP tool call
       # needs X-Zer0-Identity; the gateway refuses to start without these). The client secret
@@ -77,12 +79,13 @@ jobs:
           if [ -z "${ZER0_ISSUER}" ] || [ -z "${ZER0_TENANT_ORGS}" ]; then
             echo "ROUTER0_ZER0_ISSUER and ROUTER0_ZER0_TENANT_ORGS repository variables are required" >&2; exit 1
           fi
-          # DASH_URL (job env) is the dashboard base URL for the links in MCP tool results.
+          # DASH_URL (job env) is router0's public URL (the dashboard), for the links in MCP tool results.
           # Env vars joined with "|" (gcloud's ^|^ delimiter syntax), because
           # ROUTER0_ZER0_TENANT_ORGS may contain commas.
-          # The OIDC redirect URI is ROUTER0_DASHBOARD_URL + /auth/zer0/callback.
-          envs=(LOG_LEVEL=info "DB_MAX_CONNS=${DB_MAX_CONNS:-1}" ROUTER0_RECORDER_SYNC=true
-                "ROUTER0_MCP_ORG=${MCP_ORG}" "ROUTER0_DASHBOARD_URL=${DASH_URL%/}"
+          # The OIDC redirect URI is ROUTER0_PUBLIC_URL + /auth/zer0/callback.
+          # ROUTER0_VERSION (the short commit) is reported by GET /health.
+          envs=(LOG_LEVEL=info "DB_MAX_CONNS=${DB_MAX_CONNS:-1}" ROUTER0_RECORDER_SYNC=true "ROUTER0_VERSION=${GITHUB_SHA::7}"
+                "ROUTER0_MCP_ORG=${MCP_ORG}" "ROUTER0_PUBLIC_URL=${DASH_URL%/}"
                 "ROUTER0_ZER0_ISSUER=${ZER0_ISSUER}" "ROUTER0_ZER0_CLIENT_ID=${ZER0_CLIENT_ID:-router0}" "ROUTER0_ZER0_TENANT_ORGS=${ZER0_TENANT_ORGS}")
           SECRETS="DATABASE_URL=router0-database-url:latest,AES_KEY=router0-aes-key:latest,JWT_SECRET=router0-jwt-secret:latest,ROUTER0_MCP_TOKEN=router0-mcp-token:latest,ROUTER0_ZER0_CLIENT_SECRET=router0-zer0-client-secret:latest"
           # AES key rotation (deploy/README.md): mount AES_KEY_PREVIOUS only while secret
@@ -125,10 +128,13 @@ jobs:
 
       - name: Gateway smoke test
         run: |
-          # /health, not /healthz: Google's front end reserves /healthz.
+          # /health, not /healthz: Google's front end reserves /healthz. Healthy and
+          # reporting this commit's version (the new revision serves the domain).
           ok=""
           for i in $(seq 1 15); do
-            if curl -fsS "${GATEWAY_URL}/health" | tee /dev/stderr | grep -q '"status":"ok"'; then ok=1; break; fi
+            body="$(curl -fsS "${GATEWAY_URL}/health" || true)"
+            echo "${body}" >&2
+            if grep -q '"status":"ok"' <<<"${body}" && grep -q "\"version\":\"${GITHUB_SHA::7}\"" <<<"${body}"; then ok=1; break; fi
             sleep 4
           done
           [ -n "${ok}" ] || { echo "gateway did not become healthy" >&2; exit 1; }
