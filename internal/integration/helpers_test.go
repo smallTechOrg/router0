@@ -249,7 +249,7 @@ func (e *env) makeAdmin() string {
 	ctx := context.Background()
 	email := uniq("admin") + "@example.test"
 	var uid, oid string
-	if err := e.pool.QueryRow(ctx, `INSERT INTO users (email, password_hash, role, status) VALUES ($1,'x','admin','active') RETURNING id::text`, email).Scan(&uid); err != nil {
+	if err := e.pool.QueryRow(ctx, `INSERT INTO users (email, role, status) VALUES ($1,'admin','active') RETURNING id::text`, email).Scan(&uid); err != nil {
 		e.t.Fatal(err)
 	}
 	if err := e.pool.QueryRow(ctx, `INSERT INTO orgs (name) VALUES ($1) RETURNING id::text`, email).Scan(&oid); err != nil {
@@ -288,7 +288,7 @@ func (e *env) addUser(email, orgID, orgRole, orgName string) *tenant {
 	ctx := context.Background()
 	tn := &tenant{e: e, email: email, orgID: orgID}
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO users (email, password_hash, role, status) VALUES ($1,'!zer0-sign-in','user','active') RETURNING id::text`, email).Scan(&tn.userID); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO users (email, role, status) VALUES ($1,'user','active') RETURNING id::text`, email).Scan(&tn.userID); err != nil {
 			return err
 		}
 		if orgID == "" {

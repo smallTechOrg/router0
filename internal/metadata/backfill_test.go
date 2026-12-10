@@ -20,7 +20,7 @@ func TestBackfillRepricesUnpricedRowsOnce(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = db.Exec(ctx, `DELETE FROM orgs WHERE id=$1`, org) })
 	var uid string
-	if err := db.QueryRow(ctx, `INSERT INTO users (email, password_hash, role, status) VALUES ($1,'x','user','active') RETURNING id::text`, "bf-"+org+"@x").Scan(&uid); err != nil {
+	if err := db.QueryRow(ctx, `INSERT INTO users (email, role, status) VALUES ($1,'user','active') RETURNING id::text`, "bf-"+org+"@x").Scan(&uid); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = db.Exec(ctx, `DELETE FROM users WHERE id=$1`, uid) })

@@ -18,10 +18,6 @@ var (
 	ErrOrgNotFound = errors.New("mapped org not found")
 )
 
-// noPassword is stored as password_hash (NOT NULL) for users created by Zer0
-// sign-in. router0 has no password login; it is not a bcrypt hash either way.
-const noPassword = "!zer0-sign-in"
-
 // Zer0Identity is a verified Zer0 sign-in, already mapped to router0 terms.
 type Zer0Identity struct {
 	Tenant, Sub, Email string
@@ -77,7 +73,7 @@ func TenantOrg(ctx context.Context, tx pgx.Tx, tenant, seedOrgID string) (org Or
 // and puts it in its tenant's org with the role Zer0 gives it, in one transaction:
 //
 //   - the org is the tenant's (TenantOrg: linked, else the seed org, else created);
-//   - find the user by (tenant, sub); else by email (and link it); else create (no password);
+//   - find the user by (tenant, sub); else by email (and link it); else create;
 //   - a disabled user gets ErrUserDisabled;
 //   - membership: the user is a member of the tenant's org only (a membership in another
 //     org, e.g. a personal org from before Zer0 sign-in, is moved), and the org role is
@@ -123,10 +119,10 @@ func ProvisionZer0User(ctx context.Context, pool *pgxpool.Pool, id Zer0Identity)
 				}
 			case errors.Is(err, pgx.ErrNoRows):
 				err = tx.QueryRow(ctx,
-					`INSERT INTO users (email, password_hash, role, status, zer0_tenant, zer0_sub)
-					 VALUES ($1, $2, 'user', 'active', $3, $4)
+					`INSERT INTO users (email, role, status, zer0_tenant, zer0_sub)
+					 VALUES ($1, 'user', 'active', $2, $3)
 					 RETURNING id::text, email, role, status`,
-					email, noPassword, id.Tenant, id.Sub).Scan(&u.ID, &u.Email, &u.Role, &u.Status)
+					email, id.Tenant, id.Sub).Scan(&u.ID, &u.Email, &u.Role, &u.Status)
 				if err != nil {
 					if isUnique(err) {
 						return ErrIdentityConflict

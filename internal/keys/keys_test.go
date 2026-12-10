@@ -37,7 +37,7 @@ func newOrg(t *testing.T, pool *pgxpool.Pool) (orgID, userID string) {
 		t.Fatal(err)
 	}
 	if err := pool.QueryRow(ctx,
-		`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`, "keys-"+sfx+"@test.local").Scan(&userID); err != nil {
+		`INSERT INTO users (email) VALUES ($1) RETURNING id`, "keys-"+sfx+"@test.local").Scan(&userID); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
 	t.Cleanup(func() {

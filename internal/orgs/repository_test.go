@@ -27,10 +27,10 @@ func TestOrgForUserAndTx(t *testing.T) {
 
 	n := time.Now().UnixNano()
 	var uid, loner string
-	if err := pool.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1,'x') RETURNING id::text`, fmt.Sprintf("o1-%d@test.local", n)).Scan(&uid); err != nil {
+	if err := pool.QueryRow(ctx, `INSERT INTO users (email) VALUES ($1) RETURNING id::text`, fmt.Sprintf("o1-%d@test.local", n)).Scan(&uid); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1,'x') RETURNING id::text`, fmt.Sprintf("o2-%d@test.local", n)).Scan(&loner); err != nil {
+	if err := pool.QueryRow(ctx, `INSERT INTO users (email) VALUES ($1) RETURNING id::text`, fmt.Sprintf("o2-%d@test.local", n)).Scan(&loner); err != nil {
 		t.Fatal(err)
 	}
 	var orgID string
