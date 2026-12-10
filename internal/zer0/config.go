@@ -77,13 +77,9 @@ func ParseTenantOrgs(s string) (map[string]string, error) {
 }
 
 // PublicURL is router0's public base URL, the dashboard (ROUTER0_PUBLIC_URL), used for
-// every link router0 gives out and for the sign-in redirect URI. The old name
-// ROUTER0_DASHBOARD_URL is read as a fallback for one release while deploys move over.
+// every link router0 gives out and for the sign-in redirect URI.
 func PublicURL(getenv func(string) string) string {
-	if v := strings.TrimSpace(getenv("ROUTER0_PUBLIC_URL")); v != "" {
-		return strings.TrimRight(v, "/")
-	}
-	return strings.TrimRight(strings.TrimSpace(getenv("ROUTER0_DASHBOARD_URL")), "/")
+	return strings.TrimRight(strings.TrimSpace(getenv("ROUTER0_PUBLIC_URL")), "/")
 }
 
 // ConfigFromEnv reads the Zer0 settings. Zer0 is router0's only sign-in and every
