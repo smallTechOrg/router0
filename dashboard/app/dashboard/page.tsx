@@ -8,6 +8,7 @@ import KeyAlerts from '@/components/KeyAlerts';
 import { Card, CopyButton, ErrorBanner, Loading, PageHeader } from '@/components/ui';
 import { colorMap, msFmt, StackedBars, StatTile, usdFmt } from '@/components/charts';
 import { BreakdownTable, pct } from '@/components/analytics';
+import { errorAction } from '@/lib/errorActions';
 
 const snippetFor = (base: string) => `curl ${base}/chat/completions \\
   -H "Authorization: Bearer r0-sk-..." \\
@@ -125,6 +126,7 @@ function UsageSummary({ data }: { data: AnalyticsOverview }) {
           tone={t.error_rate > 0.05 ? 'warn' : undefined} />
         <StatTile label="Latency p50 / p95 (7 d)" value={<span className="text-xl">{msFmt(t.latency_ms.p50)} / {msFmt(t.latency_ms.p95)}</span>} hint="successful requests" />
       </div>
+      <ErrorsNeedingAction data={data} />
       <div className="grid gap-6 xl:grid-cols-2">
         <Card title="Daily spend by agent (7 d)" actions={more}>
           <div className="p-5">
@@ -137,5 +139,57 @@ function UsageSummary({ data }: { data: AnalyticsOverview }) {
         </Card>
       </div>
     </div>
+  );
+}
+
+/**
+ * The error rate and the causes behind it, each with what to do. Causes are
+ * ranked by how many failed requests they explain (see Analytics for all).
+ */
+function ErrorsNeedingAction({ data }: { data: AnalyticsOverview }) {
+  const t = data.totals;
+  const today = data.series[data.series.length - 1];
+  const todayRate = today && today.requests > 0 ? today.errors / today.requests : null;
+  const causes = (data.error_causes ?? []).filter((c) => c.key !== 'other').slice(0, 4);
+  const tone = t.error_rate > 0.05 ? 'text-red-400' : t.error_rate > 0.01 ? 'text-amber-400' : 'text-emerald-400';
+  return (
+    <Card title="Errors and actions needed (7 d)" actions={
+      <Link href="/dashboard/analytics" className="text-xs font-medium text-indigo-400 hover:text-indigo-300">Error breakdown →</Link>
+    }>
+      <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1 px-5 pt-4">
+        <p className="text-sm text-neutral-400">Error rate <span className={`ml-1 text-2xl font-bold ${tone}`}>{pct(t.error_rate)}</span></p>
+        <p className="text-xs text-neutral-500">{t.errors.toLocaleString()} of {t.requests.toLocaleString()} requests failed</p>
+        {todayRate !== null && <p className="text-xs text-neutral-500">today (UTC): {pct(todayRate)} of {today.requests.toLocaleString()}</p>}
+      </div>
+      {causes.length === 0 ? (
+        <p className="px-5 py-4 text-sm text-neutral-500">No failed requests in the last 7 days. Nothing to do.</p>
+      ) : (
+        <ol className="divide-y divide-neutral-800 pb-1 pt-2">
+          {causes.map((c, i) => {
+            const a = errorAction(c.error_code, c.error_message);
+            return (
+              <li key={c.key} className="flex flex-col gap-1 px-5 py-3 sm:flex-row sm:items-start sm:gap-4">
+                <span className="w-5 shrink-0 text-xs text-neutral-500">{i + 1}</span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm text-neutral-200">
+                    <span className="font-mono text-xs">{c.model}</span>
+                    <span className="mx-1.5 text-neutral-600">·</span>
+                    <span className="font-mono text-xs text-neutral-400">{c.http_status ? `${c.http_status} ` : ''}{c.error_code}</span>
+                  </p>
+                  {c.error_message && <p className="mt-0.5 line-clamp-2 text-xs text-neutral-400" title={c.error_message}>{c.error_message}</p>}
+                  <p className="mt-1 text-xs text-neutral-300">
+                    → {a.text}{a.href && <> <Link href={a.href} className="text-indigo-400 hover:underline">Open</Link></>}
+                  </p>
+                </div>
+                <div className="shrink-0 text-right text-xs text-neutral-400">
+                  <p><span className="text-neutral-200">{c.count.toLocaleString()}</span> failed · {pct(c.share)} of errors</p>
+                  <p className="font-mono">+{pct(c.rate_contribution)} error rate</p>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </Card>
   );
 }

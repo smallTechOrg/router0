@@ -68,7 +68,7 @@ Failover in streaming happens only before the first chunk is written. If the ups
 | `Retry-After` | `12` (429 only) |
 | `X-Router0-Alias` | `chain` (only when `model` named an org alias; success and error) |
 | `X-Router0-Alias-Step` | `1` (alias requests, success only: 0-based index of the step that served, in the alias's definition order) |
-| `X-Router0-Dropped-Params` | `temperature,top_p` (success only, when router0 removed request parameters the serving model rejects; see Model compatibility below) |
+| `X-Router0-Dropped-Params` | `temperature,top_p`, `tool_choice` (success only, when router0 removed request parameters the serving model rejects; see Model compatibility below) |
 
 **Model compatibility (SMA-162).** Before each attempt router0 adapts the request to the candidate's model family (`internal/providers/compat.go`, rules keyed by the normalised provider model id, whichever provider serves it):
 
@@ -77,8 +77,11 @@ Failover in streaming happens only before the first chunk is written. If the ups
 | Claude Opus ≥ 4.7, Sonnet ≥ 5, Haiku ≥ 5, Fable, Mythos | `temperature` and `top_p` dropped (the API answers 400 "`temperature` is deprecated for this model"). Opus 4.6, Sonnet 4.6, Haiku 4.5 and older keep them. |
 | Every Claude model | a `json_schema` `response_format` is rewritten for Claude structured outputs: `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `maxItems`, `uniqueItems`, `contains`, `minContains`, `maxContains`, `minProperties`, `maxProperties`, `patternProperties`, `propertyNames`, `not`, `minItems` other than 0/1 and unsupported string `format`s move into the field's `description` (e.g. `"(maximum: 1, minimum: 0)"`); `oneOf` becomes `anyOf`; every object gets `additionalProperties: false`. `minLength`, `maxLength`, `pattern`, `enum`, `const`, `anyOf`, `allOf`, `$ref`/`$defs` are kept (accepted). Property names are never touched. |
 | OpenAI reasoning models (`gpt-5*`, `o1`/`o3`/`o4*`) | `stop` dropped ("Unsupported parameter: 'stop'"). |
+| Claude Sonnet ≥ 5.5 (SMA-198) | a forced `tool_choice` (`"required"`, or an object naming a function) becomes `"auto"`; the tools are kept (the API answers 400 `tool_choice: type "tool" and "any" are not supported for this model`). The model usually calls the tool but may answer in text. |
 
-The caller's response body is unchanged; the dropped parameters are reported in `X-Router0-Dropped-Params`.
+Any other model that answers 400 with a message saying `tool_choice` is not supported is retried once, on the same key, with `tool_choice: "auto"` (SMA-198); the retry is one attempt in `router0.attempts`.
+
+The caller's response body is unchanged; the dropped (or relaxed) parameters are reported in `X-Router0-Dropped-Params`.
 
 For an alias request, `model` in the body and `X-Router0-Canonical-Model` are the serving step's canonical model, and on errors each `router0.attempts` entry also carries `alias_step` and `model`.
 
@@ -388,11 +391,13 @@ Query: window, filters, `group_by` (`token` | `model` | `provider` | `alias` | `
  "latency":[stats keyed "<model> @ <provider>"],
  "failures":[{"provider":"anthropic","model":"claude-haiku-5-5","outcome":"error","error_type":"rate_limit","http_status":429,"provider_error_code":"rate_limit_error","error_message":"Number of request tokens has exceeded your per-minute rate limit …","count":3,"requests":3,"recovered":3,"last_at":"…"}],
  "final_errors":[{"error_code":"rate_limited","http_status":429,"count":1}],
+ "error_causes":[{"key":"c1","error_code":"upstream_rejected_request","http_status":400,"model":"claude-sonnet-5-5","provider":"meshapi","provider_error_code":"invalid_request","error_message":"The model returned the following errors: tool_choice: …","count":13,"share":0.62,"rate_contribution":0.0017,"last_at":"…"}],
+ "error_series_by_cause":[{"start":"…","key":"c1","errors":4}],
  "recent_failovers":[request (as /api/requests, with trail)],
  "options":{"tokens":[{"id":"…","name":"…","revoked":false}],"models":[],"providers":[],"aliases":[]}}
 ```
 
-`series` is zero-filled; `series_by_group` has non-empty buckets only. `month` ignores the window: month-to-date spend and a straight-line month-end projection (spend ÷ days elapsed, at least 1, × days in month). `breakdown` lists at most 50 rows per group, most expensive first; `options` are the values seen in the window.
+`series` is zero-filled; `series_by_group` has non-empty buckets only. `month` ignores the window: month-to-date spend and a straight-line month-end projection (spend ÷ days elapsed, at least 1, × days in month). `breakdown` lists at most 50 rows per group, most expensive first; `options` are the values seen in the window. `error_causes` (SMA-198) groups failed requests by router0 error code and status, model, and the last failed attempt's provider, provider error code and message (words containing a digit are masked when grouping, so ids do not split a cause; `error_message` is the most recent one, sanitised; `null` for requests refused before any provider was called). The 8 most frequent causes are listed, most frequent first, keyed `c1`…; the rest merge into `"key":"other"`. `share` is the cause's fraction of failed requests and `rate_contribution` its fraction of all requests in the window, so the contributions sum to `totals.error_rate`. `error_series_by_cause` counts each cause's failed requests per bucket (non-empty buckets only).
 
 ### `GET /api/analytics/agents/{token_id}`
 

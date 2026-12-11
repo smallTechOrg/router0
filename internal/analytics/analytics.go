@@ -6,6 +6,7 @@ package analytics
 import (
 	"context"
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -466,4 +467,171 @@ func MatchedTokens(ctx context.Context, db Querier, orgID, name string) ([]strin
 		out = append(out, n)
 	}
 	return out, rows.Err()
+}
+
+// ErrorCause is one reason requests failed: the router0 error code and status
+// callers received, the requested model, and the provider error behind it (the
+// last failed attempt's code and message). Requests refused before routing
+// (budget, allowlist, ...) have no provider error.
+type ErrorCause struct {
+	Key               string  `json:"key"` // stable id within one response ("other" = the rest)
+	ErrorCode         string  `json:"error_code"`
+	HTTPStatus        int     `json:"http_status,omitempty"`
+	Model             string  `json:"model"`
+	Provider          *string `json:"provider"` // provider of the last failed attempt
+	ProviderErrorCode *string `json:"provider_error_code"`
+	// ErrorMessage is the provider's message on the cause's most recent request
+	// (sanitised, <= 500 bytes); null = none stored.
+	ErrorMessage *string   `json:"error_message"`
+	Count        int64     `json:"count"`
+	Share        float64   `json:"share"`             // of failed requests
+	Contribution float64   `json:"rate_contribution"` // of all requests: the error-rate points this cause adds
+	LastAt       time.Time `json:"last_at"`
+}
+
+// ErrorCausePoint counts one cause's failed requests in one bucket.
+type ErrorCausePoint struct {
+	Start  time.Time `json:"start"`
+	Key    string    `json:"key"`
+	Errors int64     `json:"errors"`
+}
+
+// causeNorm masks every whitespace-separated word containing a digit (ids,
+// counts, versions), so per-request details do not split one cause.
+const causeNorm = `regexp_replace(COALESCE(la.error_message, ''), '\S*[0-9]\S*', '#', 'g')`
+
+// ErrorCauses ranks why the filter's requests failed, most frequent first, and
+// buckets them by UTC "hour" or "day". The top `limit` causes are returned;
+// the rest are merged into one "other" cause. totalRequests (all requests in
+// the filter) is the denominator of each cause's rate contribution.
+func ErrorCauses(ctx context.Context, db Querier, f Filter, bucket string, limit int, totalRequests int64) ([]ErrorCause, []ErrorCausePoint, error) {
+	if bucket != "hour" && bucket != "day" {
+		return nil, nil, errors.New("analytics: bucket must be hour or day")
+	}
+	w, args := f.where()
+	rows, err := db.Query(ctx, `
+SELECT date_trunc('`+bucket+`', rm.created_at AT TIME ZONE 'UTC') AS b,
+       COALESCE(rm.error_code, '(none)'), COALESCE(rm.http_status, 0)::int, COALESCE(rm.canonical_model, rm.model, '(unknown)'),
+       la.provider, la.provider_error_code, `+causeNorm+`,
+       (ARRAY_AGG(la.error_message ORDER BY rm.created_at DESC) FILTER (WHERE la.error_message IS NOT NULL))[1],
+       COUNT(*), MAX(rm.created_at)`+from+`
+  LEFT JOIN LATERAL (
+    SELECT ra.provider, ra.provider_error_code, ra.error_message FROM request_attempts ra
+     WHERE ra.zer0_request_id = rm.zer0_request_id AND ra.org_id = rm.org_id AND ra.outcome = 'error'
+     ORDER BY ra.attempt_order DESC LIMIT 1) la ON true`+w+` AND rm.status = 'error'
+ GROUP BY 1, 2, 3, 4, 5, 6, 7 ORDER BY 1`, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	type group struct {
+		c    ErrorCause
+		pts  map[time.Time]int64
+		msgT time.Time
+	}
+	groups := map[string]*group{}
+	var order []string
+	var totalErrors int64
+	for rows.Next() {
+		var (
+			b              time.Time
+			c              ErrorCause
+			norm           string
+			n              int64
+			last           time.Time
+			provider, perr *string
+			msg            *string
+		)
+		if err := rows.Scan(&b, &c.ErrorCode, &c.HTTPStatus, &c.Model, &provider, &perr, &norm, &msg, &n, &last); err != nil {
+			return nil, nil, err
+		}
+		b = time.Date(b.Year(), b.Month(), b.Day(), b.Hour(), 0, 0, 0, time.UTC)
+		id := strings.Join([]string{c.ErrorCode, strconv.Itoa(c.HTTPStatus), c.Model, deref(provider), deref(perr), norm}, "\x00")
+		g, ok := groups[id]
+		if !ok {
+			c.Provider, c.ProviderErrorCode = provider, perr
+			g = &group{c: c, pts: map[time.Time]int64{}}
+			groups[id] = g
+			order = append(order, id)
+		}
+		g.c.Count += n
+		g.pts[b] += n
+		if last.After(g.c.LastAt) {
+			g.c.LastAt = last
+		}
+		if msg != nil && last.After(g.msgT) {
+			g.c.ErrorMessage, g.msgT = msg, last
+		}
+		totalErrors += n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := groups[order[i]].c, groups[order[j]].c
+		if a.Count != b.Count {
+			return a.Count > b.Count
+		}
+		return a.LastAt.After(b.LastAt)
+	})
+	causes := []ErrorCause{}
+	other := ErrorCause{Key: "other", ErrorCode: "(other)", Model: "(several)"}
+	byBucket := map[time.Time]map[string]int64{}
+	add := func(key string, pts map[time.Time]int64) {
+		for t, n := range pts {
+			if byBucket[t] == nil {
+				byBucket[t] = map[string]int64{}
+			}
+			byBucket[t][key] += n
+		}
+	}
+	for i, id := range order {
+		g := groups[id]
+		if limit > 0 && i >= limit {
+			other.Count += g.c.Count
+			if g.c.LastAt.After(other.LastAt) {
+				other.LastAt = g.c.LastAt
+			}
+			add("other", g.pts)
+			continue
+		}
+		g.c.Key = "c" + strconv.Itoa(i+1)
+		causes = append(causes, g.c)
+		add(g.c.Key, g.pts)
+	}
+	if other.Count > 0 {
+		causes = append(causes, other)
+	}
+	for i := range causes {
+		causes[i].Share = ratio(causes[i].Count, totalErrors)
+		causes[i].Contribution = ratio(causes[i].Count, totalRequests)
+	}
+	series := []ErrorCausePoint{}
+	for t, m := range byBucket {
+		for k, n := range m {
+			series = append(series, ErrorCausePoint{Start: t, Key: k, Errors: n})
+		}
+	}
+	sort.Slice(series, func(i, j int) bool {
+		if !series[i].Start.Equal(series[j].Start) {
+			return series[i].Start.Before(series[j].Start)
+		}
+		return series[i].Key < series[j].Key
+	})
+	return causes, series, nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// ratio is n/d rounded to 4 decimals (0 when d is 0).
+func ratio(n, d int64) float64 {
+	if d == 0 {
+		return 0
+	}
+	return float64(int64(float64(n)/float64(d)*10000+0.5)) / 10000
 }
