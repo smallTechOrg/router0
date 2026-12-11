@@ -7,6 +7,8 @@ export interface ErrorAction { text: string; href?: string }
 export function errorAction(code: string, message?: string | null): ErrorAction {
   const m = (message ?? '').toLowerCase();
   switch (code) {
+    case 'empty_message':
+      return { text: 'The agent sends requests with an empty message (an empty item in a batch?): it should skip them instead of calling the model.' };
     case 'token_budget_exceeded':
       return { text: "Raise or remove the agent's monthly budget, or wait for the 1st (UTC).", href: '/dashboard/tokens' };
     case 'model_not_allowed':

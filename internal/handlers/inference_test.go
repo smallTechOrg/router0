@@ -278,7 +278,7 @@ func mustString(v any) string { b, _ := json.Marshal(v); return string(b) }
 
 func TestInference_ModelNotFoundAndBadInput(t *testing.T) {
 	r := newRig(t, []string{"fakea"})
-	resp := r.post(t, `{"model":"nope","messages":[]}`, nil)
+	resp := r.post(t, `{"model":"nope","messages":[{"role":"user","content":"hi"}]}`, nil)
 	m := decode(t, resp)
 	e := m["error"].(map[string]any)
 	if resp.StatusCode != 404 || e["code"] != "model_not_found" || e["param"] != "model" || r.a.callCount() != 0 {
@@ -393,7 +393,7 @@ func TestInference_StreamUsageForwardedOnlyWhenAsked(t *testing.T) {
 	r.a.stream = func(ctx context.Context, key string) (<-chan providers.ChatChunk, error) {
 		return chunks(providers.ChatChunk{Content: "x"}, providers.ChatChunk{Usage: &providers.Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2}}, providers.ChatChunk{Done: true}), nil
 	}
-	resp := r.post(t, `{"model":"llama","stream":true,"stream_options":{"include_usage":true},"messages":[]}`, nil)
+	resp := r.post(t, `{"model":"llama","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi"}]}`, nil)
 	events, _ := readSSE(t, resp)
 	if len(events) != 2 || events[1]["usage"] == nil || len(events[1]["choices"].([]any)) != 0 {
 		t.Fatalf("%v", events)
@@ -586,5 +586,36 @@ func TestInference_RelaxesForcedToolChoice(t *testing.T) {
 	_ = decode(t, resp)
 	if resp.StatusCode != 400 || r.b.callCount()-n != 1 {
 		t.Fatalf("status %d calls %v", resp.StatusCode, r.b.calls[n:])
+	}
+}
+
+func TestInference_RejectsEmptyMessages(t *testing.T) {
+	r := newRig(t, []string{"fakea"})
+	r.a.complete = func(key string) (*providers.ChatResponse, error) { return okResp("ok") }
+	for _, tc := range []struct{ body, param string }{
+		{`{"model":"llama","messages":[]}`, "messages"},
+		{`{"model":"llama","messages":[{"role":"user","content":""}]}`, "messages[0].content"},
+		{`{"model":"llama","messages":[{"role":"system","content":"be brief"},{"role":"user","content":"  \n "}]}`, "messages[1].content"},
+		{`{"model":"llama","messages":[{"role":"user","content":[{"type":"text","text":""}]}]}`, "messages[0].content"},
+		{`{"model":"llama","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"x"},{"role":"user","content":""}]}`, "messages[2].content"},
+	} {
+		resp := r.post(t, tc.body, nil)
+		m := decode(t, resp)
+		e, _ := m["error"].(map[string]any)
+		if resp.StatusCode != 400 || e["code"] != "empty_message" || e["param"] != tc.param {
+			t.Fatalf("%s: %d %v", tc.body, resp.StatusCode, m)
+		}
+	}
+	if r.a.callCount() != 0 {
+		t.Fatalf("an empty request reached the provider: %v", r.a.calls)
+	}
+	// Empty assistant content with tool calls, and an empty tool result, are fine.
+	const ok = `{"model":"llama","messages":[{"role":"user","content":"weather?"},
+	  {"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},
+	  {"role":"tool","tool_call_id":"c1","content":""},{"role":"user","content":"and?"}]}`
+	resp := r.post(t, ok, nil)
+	_ = decode(t, resp)
+	if resp.StatusCode != 200 || r.a.callCount() != 1 {
+		t.Fatalf("valid conversation: %d calls %v", resp.StatusCode, r.a.calls)
 	}
 }

@@ -470,7 +470,7 @@ func MatchedTokens(ctx context.Context, db Querier, orgID, name string) ([]strin
 }
 
 // ErrorCause is one reason requests failed: the router0 error code and status
-// callers received, the requested model, and the provider error behind it (the
+// callers received, the requested model, the agent (service token) that sent them, and the provider error behind it (the
 // last failed attempt's code and message). Requests refused before routing
 // (budget, allowlist, ...) have no provider error.
 type ErrorCause struct {
@@ -478,6 +478,7 @@ type ErrorCause struct {
 	ErrorCode         string  `json:"error_code"`
 	HTTPStatus        int     `json:"http_status,omitempty"`
 	Model             string  `json:"model"`
+	Agent             string  `json:"agent"`    // service token name ("(no token)" when none; "(several)" for "other")
 	Provider          *string `json:"provider"` // provider of the last failed attempt
 	ProviderErrorCode *string `json:"provider_error_code"`
 	// ErrorMessage is the provider's message on the cause's most recent request
@@ -512,14 +513,14 @@ func ErrorCauses(ctx context.Context, db Querier, f Filter, bucket string, limit
 	rows, err := db.Query(ctx, `
 SELECT date_trunc('`+bucket+`', rm.created_at AT TIME ZONE 'UTC') AS b,
        COALESCE(rm.error_code, '(none)'), COALESCE(rm.http_status, 0)::int, COALESCE(rm.canonical_model, rm.model, '(unknown)'),
-       la.provider, la.provider_error_code, `+causeNorm+`,
+       COALESCE(t.name, '(no token)'), la.provider, la.provider_error_code, `+causeNorm+`,
        (ARRAY_AGG(la.error_message ORDER BY rm.created_at DESC) FILTER (WHERE la.error_message IS NOT NULL))[1],
        COUNT(*), MAX(rm.created_at)`+from+`
   LEFT JOIN LATERAL (
     SELECT ra.provider, ra.provider_error_code, ra.error_message FROM request_attempts ra
      WHERE ra.zer0_request_id = rm.zer0_request_id AND ra.org_id = rm.org_id AND ra.outcome = 'error'
      ORDER BY ra.attempt_order DESC LIMIT 1) la ON true`+w+` AND rm.status = 'error'
- GROUP BY 1, 2, 3, 4, 5, 6, 7 ORDER BY 1`, args...)
+ GROUP BY 1, 2, 3, 4, 5, 6, 7, 8 ORDER BY 1`, args...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -542,11 +543,11 @@ SELECT date_trunc('`+bucket+`', rm.created_at AT TIME ZONE 'UTC') AS b,
 			provider, perr *string
 			msg            *string
 		)
-		if err := rows.Scan(&b, &c.ErrorCode, &c.HTTPStatus, &c.Model, &provider, &perr, &norm, &msg, &n, &last); err != nil {
+		if err := rows.Scan(&b, &c.ErrorCode, &c.HTTPStatus, &c.Model, &c.Agent, &provider, &perr, &norm, &msg, &n, &last); err != nil {
 			return nil, nil, err
 		}
 		b = time.Date(b.Year(), b.Month(), b.Day(), b.Hour(), 0, 0, 0, time.UTC)
-		id := strings.Join([]string{c.ErrorCode, strconv.Itoa(c.HTTPStatus), c.Model, deref(provider), deref(perr), norm}, "\x00")
+		id := strings.Join([]string{c.ErrorCode, strconv.Itoa(c.HTTPStatus), c.Model, c.Agent, deref(provider), deref(perr), norm}, "\x00")
 		g, ok := groups[id]
 		if !ok {
 			c.Provider, c.ProviderErrorCode = provider, perr
@@ -575,7 +576,7 @@ SELECT date_trunc('`+bucket+`', rm.created_at AT TIME ZONE 'UTC') AS b,
 		return a.LastAt.After(b.LastAt)
 	})
 	causes := []ErrorCause{}
-	other := ErrorCause{Key: "other", ErrorCode: "(other)", Model: "(several)"}
+	other := ErrorCause{Key: "other", ErrorCode: "(other)", Model: "(several)", Agent: "(several)"}
 	byBucket := map[time.Time]map[string]int64{}
 	add := func(key string, pts map[time.Time]int64) {
 		for t, n := range pts {

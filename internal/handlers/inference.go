@@ -300,6 +300,7 @@ func (cr *chatRequest) toProvider() (*providers.ChatRequest, error) {
 
 type reqState struct {
 	id, orgID, tokenID, requested, canonical string
+	tokenName                                string // service token name, for logs (the id is in the request log)
 	stream                                   bool
 	start                                    time.Time
 	alias                                    string        // requested alias ("" = plain model)
@@ -443,7 +444,7 @@ func (h *InferenceHandler) finish(rs *reqState, o outcome) {
 		req.TTFTMs = &ms
 	}
 	h.recorder.Record(req)
-	slog.Info("request_completed", "request_id", rs.id, "org_id", rs.orgID, "token_id", rs.tokenID,
+	slog.Info("request_completed", "request_id", rs.id, "org_id", rs.orgID, "token_id", rs.tokenID, "token_name", rs.tokenName,
 		"kind", rs.kindOrChat(), "canonical_model", rs.canonical, "alias", rs.alias, "alias_step", rs.aliasStep, "provider", provider, "provider_model_id", o.providerModel,
 		"key_label", o.keyLabel, "attempts", len(o.attempts), "status", o.status, "error_code", o.errorCode,
 		"latency_ms", lat.Milliseconds(), "ttft_ms", rs.ttft.Milliseconds(), "input_tokens", o.in, "output_tokens", o.out,
@@ -469,7 +470,7 @@ func (h *InferenceHandler) ChatCompletions(w http.ResponseWriter, r *http.Reques
 		writeOpenAIError(w, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Missing or invalid router0 token", "", nil)
 		return
 	}
-	rs.orgID, rs.tokenID = p.OrgID, p.TokenID
+	rs.orgID, rs.tokenID, rs.tokenName = p.OrgID, p.TokenID, p.TokenName
 
 	var cr chatRequest
 	body := http.MaxBytesReader(w, r.Body, maxRequestBody)
@@ -502,6 +503,10 @@ func (h *InferenceHandler) ChatCompletions(w http.ResponseWriter, r *http.Reques
 	cr.Messages = nil // the raw content (possibly megabytes of base64) is no longer needed
 	rs.requested, rs.stream = cr.Model, cr.Stream
 	rs.canonical = cr.Model
+	if param, msg := emptyMessage(base.Messages); param != "" {
+		h.failEarly(w, rs, http.StatusBadRequest, "invalid_request_error", "empty_message", msg, param)
+		return
+	}
 
 	override, unknown := routing.ParseProviderOverride(r.Header.Get(providersHeader))
 	if unknown != "" {
@@ -543,6 +548,25 @@ func (h *InferenceHandler) ChatCompletions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	h.serveBlocking(w, r, rs, base, plan, secret)
+}
+
+// emptyMessage finds a request no model can answer: no messages, or a user
+// message without content (an empty or whitespace-only string and no image).
+// Claude rejects those ("The content field in the Message object at messages.0
+// is empty"), so router0 refuses them before routing, as the caller's error
+// (SMA-204). Assistant tool calls and tool results may be empty. It returns
+// the offending param and a message, or "" when the request is fine.
+func emptyMessage(msgs []providers.ChatMessage) (param, msg string) {
+	if len(msgs) == 0 {
+		return "messages", "The 'messages' list is empty: send at least one message with content."
+	}
+	for i, m := range msgs {
+		if m.Role == "user" && strings.TrimSpace(m.Content) == "" && len(m.Parts) == 0 {
+			return fmt.Sprintf("messages[%d].content", i),
+				fmt.Sprintf("Message %d (role user) has no content. Every user message needs text or an image; skip empty items instead of sending them.", i)
+		}
+	}
+	return "", ""
 }
 
 func unknownProvider(name string) *providers.ProviderError {
