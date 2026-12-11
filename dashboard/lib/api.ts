@@ -457,6 +457,8 @@ export interface AnalyticsErrorCause {
   error_code: string;
   http_status?: number;
   model: string;
+  /** Service token name that sent the failed requests ("(no token)" / "(several)" for "other"). */
+  agent?: string;
   provider: string | null;
   provider_error_code: string | null;
   error_message: string | null;

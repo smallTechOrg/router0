@@ -172,6 +172,7 @@ function ErrorsNeedingAction({ data }: { data: AnalyticsOverview }) {
                 <span className="w-5 shrink-0 text-xs text-neutral-500">{i + 1}</span>
                 <div className="min-w-0 flex-1">
                   <p className="text-sm text-neutral-200">
+                    {c.agent && <><span className="text-xs font-medium">{c.agent}</span><span className="mx-1.5 text-neutral-600">·</span></>}
                     <span className="font-mono text-xs">{c.model}</span>
                     <span className="mx-1.5 text-neutral-600">·</span>
                     <span className="font-mono text-xs text-neutral-400">{c.http_status ? `${c.http_status} ` : ''}{c.error_code}</span>

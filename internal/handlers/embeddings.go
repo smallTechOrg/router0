@@ -149,7 +149,7 @@ func (h *InferenceHandler) Embeddings(w http.ResponseWriter, r *http.Request) {
 		writeOpenAIError(w, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Missing or invalid router0 token", "", nil)
 		return
 	}
-	rs.orgID, rs.tokenID = p.OrgID, p.TokenID
+	rs.orgID, rs.tokenID, rs.tokenName = p.OrgID, p.TokenID, p.TokenName
 
 	var er embeddingRequest
 	body := http.MaxBytesReader(w, r.Body, maxRequestBody)

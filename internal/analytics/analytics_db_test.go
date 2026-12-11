@@ -226,11 +226,11 @@ func TestErrorCauses(t *testing.T) {
 		t.Fatalf("causes %+v", causes)
 	}
 	top := causes[0]
-	if top.Key != "c1" || top.Count != 3 || top.Model != "claude-sonnet-5-5" || deref(top.Provider) != "meshapi" ||
+	if top.Key != "c1" || top.Count != 3 || top.Model != "claude-sonnet-5-5" || top.Agent != "sales0-2026-12" || deref(top.Provider) != "meshapi" ||
 		!strings.HasPrefix(deref(top.ErrorMessage), tc) || top.Share != 0.6 || top.Contribution != 0.3 {
 		t.Fatalf("top cause %+v msg %q", top, deref(top.ErrorMessage))
 	}
-	if causes[2].Key != "other" || causes[2].Count != 1 {
+	if causes[2].Key != "other" || causes[2].Count != 1 || causes[2].Agent != "(several)" {
 		t.Fatalf("other %+v", causes[2])
 	}
 	var sum int64
@@ -240,6 +240,26 @@ func TestErrorCauses(t *testing.T) {
 	if sum != 5 {
 		t.Fatalf("series %+v", series)
 	}
+	// The same error from another agent is a separate cause.
+	rid := f.insert(t, row{org: f.org, tok: f.other, provider: "meshapi", model: "claude-sonnet-5-5", canonical: "claude-sonnet-5-5", status: "error",
+		code: "upstream_rejected_request", attempts: 1, at: h0.Add(5 * time.Minute)})
+	mustExec(t, f.pool, `INSERT INTO request_attempts (zer0_request_id, org_id, provider, model, status, outcome, error_class, http_status,
+		provider_error_code, error_message, attempt_order, created_at) VALUES ($1,$2,'meshapi','claude-sonnet-5-5','error','error','bad_request',400,'invalid_request',$3,0,$4)`,
+		rid, f.org, tc, h0.Add(5*time.Minute))
+	causes, _, err = ErrorCauses(ctx, f.pool, flt, "hour", 0, 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := map[string]int64{}
+	for _, c := range causes {
+		if c.ErrorMessage != nil && strings.HasPrefix(*c.ErrorMessage, tc) {
+			agents[c.Agent] += c.Count
+		}
+	}
+	if agents["sales0-2026-12"] != 3 || agents["other-app"] != 1 || len(agents) != 2 {
+		t.Fatalf("tool_choice causes by agent: %v", agents)
+	}
+
 	// Other orgs and filters apply.
 	none, _, err := ErrorCauses(ctx, f.pool, Filter{OrgID: f.otherOrg, From: flt.From, To: flt.To}, "hour", 8, 0)
 	if err != nil || len(none) != 0 {

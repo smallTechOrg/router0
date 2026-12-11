@@ -268,7 +268,7 @@ export function causeLabel(c: AnalyticsErrorCause): string {
   if (c.key === 'other') return 'Other causes';
   const msg = c.error_message?.replace(/^The model returned the following errors:\s*/i, '');
   const what = msg ? (msg.length > 48 ? `${msg.slice(0, 47)}…` : msg) : c.error_code;
-  return `${c.model} · ${what}`;
+  return `${c.agent ? `${c.agent} · ` : ''}${c.model} · ${what}`;
 }
 
 /**
@@ -283,7 +283,7 @@ export function ErrorCausesTable({ rows, colors }: { rows: AnalyticsErrorCause[]
         <caption className="sr-only">Error causes</caption>
         <thead>
           <tr className="border-b border-neutral-800">
-            {['Cause', 'Model', 'Returned', 'Failed', 'Of errors', 'Adds to error rate', 'What to do', 'Last'].map((h) => <th key={h} scope="col" className={thCls}>{h}</th>)}
+            {['Cause', 'Agent', 'Model', 'Returned', 'Failed', 'Of errors', 'Adds to error rate', 'What to do', 'Last'].map((h) => <th key={h} scope="col" className={thCls}>{h}</th>)}
           </tr>
         </thead>
         <tbody>
@@ -301,6 +301,7 @@ export function ErrorCausesTable({ rows, colors }: { rows: AnalyticsErrorCause[]
                     </div>
                   </div>
                 </td>
+                <td className={`${tdCls} whitespace-nowrap text-xs text-neutral-200`}>{c.agent ?? '—'}</td>
                 <td className={`${tdCls} font-mono text-xs`}>{c.model}</td>
                 <td className={`${tdCls} whitespace-nowrap font-mono text-xs`}>{c.http_status ? `${c.http_status} ` : ''}{c.error_code}</td>
                 <td className={tdCls}>{c.count.toLocaleString()}</td>
