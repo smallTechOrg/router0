@@ -149,7 +149,14 @@ func TestPhase9_Embeddings(t *testing.T) {
 	// Analytics and the request log tell the kinds apart: 6 served embedding
 	// requests plus the chat model refused at /v1/embeddings (validation
 	// errors are not logged, as for chat).
-	a := tn.api("GET", "/api/analytics?range=24h&kind=embedding", nil).json()
+	// The request log is written asynchronously: wait until all 7 rows are in.
+	var a J
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		a = tn.api("GET", "/api/analytics?range=24h&kind=embedding", nil).json()
+		if num(dig(a, "totals", "requests")) >= 7 || time.Now().After(deadline) {
+			break
+		}
+	}
 	if num(dig(a, "totals", "requests")) != 7 || num(dig(a, "totals", "errors")) != 1 || num(dig(a, "totals", "input_tokens")) != 3+9+6+3+3+6 {
 		t.Fatalf("analytics kind=embedding: %v", a["totals"])
 	}

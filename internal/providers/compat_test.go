@@ -3,6 +3,7 @@ package providers
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -289,5 +290,38 @@ func TestClaudeJSONObject(t *testing.T) {
 		if got := claudeJSONObject(&ChatRequest{Model: c.model, ResponseFormat: c.rf}); got != c.want {
 			t.Errorf("%s %v: got %v want %v", c.model, c.rf, got, c.want)
 		}
+	}
+}
+
+func TestForcedToolChoice(t *testing.T) {
+	for _, tc := range []struct {
+		model string
+		in    any
+		want  any
+	}{
+		{"claude-sonnet-5-5", "required", "auto"},
+		{"anthropic/claude-sonnet-5.5", map[string]any{"type": "function", "function": map[string]any{"name": "f"}}, "auto"},
+		{"claude-sonnet-5-5", "auto", "auto"},
+		{"claude-sonnet-5-5", "none", "none"},
+		{"claude-sonnet-5", "required", "required"},
+		{"claude-opus-4-7", "required", "required"},
+		{"gpt-5", "required", "required"},
+	} {
+		req := &ChatRequest{Model: tc.model, ToolChoice: tc.in}
+		dropped := ApplyModelCompat(req)
+		if req.ToolChoice != tc.want {
+			t.Errorf("%s %v: got %v", tc.model, tc.in, req.ToolChoice)
+		}
+		if (tc.want == "auto" && tc.in != "auto") != slices.Contains(dropped, ParamToolChoice) {
+			t.Errorf("%s %v: dropped %v", tc.model, tc.in, dropped)
+		}
+	}
+	rej := &ProviderError{HTTP: 400, Message: `The model returned the following errors: tool_choice: type "tool" and "any" are not supported for this model.`}
+	if !IsForcedToolChoiceRejection(rej) {
+		t.Error("Mesh rejection not recognised")
+	}
+	if IsForcedToolChoiceRejection(&ProviderError{HTTP: 400, Message: "max_tokens: field required"}) ||
+		IsForcedToolChoiceRejection(&ProviderError{HTTP: 500, Message: rej.Message}) {
+		t.Error("false positive")
 	}
 }

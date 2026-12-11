@@ -3,6 +3,7 @@ package analytics
 import (
 	"context"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -189,5 +190,59 @@ func TestAnalyticsQueries(t *testing.T) {
 	o, err := FilterOptions(ctx, f.pool, f.org, base.From, base.To)
 	if err != nil || len(o.Tokens) != 3 || len(o.Aliases) != 1 || strings.Join(o.Providers, ",") != "meshapi" {
 		t.Fatalf("options: %+v %v", o, err)
+	}
+}
+
+func TestErrorCauses(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Hour)
+	h0 := now.Add(-3 * time.Hour)
+	fail := func(model, code string, at time.Time, attempts ...[2]string) {
+		rid := f.insert(t, row{org: f.org, tok: f.sales, provider: "meshapi", model: model, canonical: model, status: "error", code: code, attempts: len(attempts), at: at})
+		for i, a := range attempts {
+			mustExec(t, f.pool, `INSERT INTO request_attempts (zer0_request_id, org_id, provider, model, status, outcome, error_class, http_status,
+				provider_error_code, error_message, attempt_order, created_at) VALUES ($1,$2,$3,$4,'error','error','bad_request',400,'invalid_request',$5,$6,$7)`,
+				rid, f.org, a[0], model, a[1], i, at)
+		}
+	}
+	tc := `tool_choice: type "tool" and "any" are not supported for this model.`
+	// Three tool_choice failures (the last attempt's message wins; the request id inside it does not split the cause).
+	for i := 0; i < 3; i++ {
+		fail("claude-sonnet-5-5", "upstream_rejected_request", h0.Add(time.Duration(i)*time.Minute),
+			[2]string{"anthropic", "first attempt"}, [2]string{"meshapi", tc + " (request req_" + strconv.Itoa(1000+i) + ")"})
+	}
+	fail("claude-sonnet-5-5", "upstream_rejected_request", h0.Add(time.Hour), [2]string{"meshapi", "max_tokens: field required"})
+	fail("gpt-5", "token_budget_exceeded", h0.Add(time.Hour)) // refused before routing
+	for i := 0; i < 5; i++ {
+		f.insert(t, row{org: f.org, tok: f.sales, provider: "meshapi", model: "gpt-5", canonical: "gpt-5", status: "success", attempts: 1, at: h0})
+	}
+	flt := Filter{OrgID: f.org, From: h0.Add(-time.Hour), To: now.Add(time.Hour)}
+	causes, series, err := ErrorCauses(ctx, f.pool, flt, "hour", 2, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(causes) != 3 {
+		t.Fatalf("causes %+v", causes)
+	}
+	top := causes[0]
+	if top.Key != "c1" || top.Count != 3 || top.Model != "claude-sonnet-5-5" || deref(top.Provider) != "meshapi" ||
+		!strings.HasPrefix(deref(top.ErrorMessage), tc) || top.Share != 0.6 || top.Contribution != 0.3 {
+		t.Fatalf("top cause %+v msg %q", top, deref(top.ErrorMessage))
+	}
+	if causes[2].Key != "other" || causes[2].Count != 1 {
+		t.Fatalf("other %+v", causes[2])
+	}
+	var sum int64
+	for _, p := range series {
+		sum += p.Errors
+	}
+	if sum != 5 {
+		t.Fatalf("series %+v", series)
+	}
+	// Other orgs and filters apply.
+	none, _, err := ErrorCauses(ctx, f.pool, Filter{OrgID: f.otherOrg, From: flt.From, To: flt.To}, "hour", 8, 0)
+	if err != nil || len(none) != 0 {
+		t.Fatalf("other org %v %v", none, err)
 	}
 }

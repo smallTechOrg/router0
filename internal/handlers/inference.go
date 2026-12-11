@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -582,6 +583,26 @@ func applyCompat(req *providers.ChatRequest, c routing.Candidate) []string {
 	return dropped
 }
 
+// relaxToolChoice handles a model that rejects forced tool use and has no
+// compat rule yet: when err is that rejection, the attempt's tool_choice is
+// relaxed to "auto" and the caller retries once on the same key.
+func relaxToolChoice(req *providers.ChatRequest, err error, c routing.Candidate) bool {
+	if !providers.IsForcedToolChoiceRejection(err) || !providers.RelaxForcedToolChoice(req) {
+		return false
+	}
+	slog.Info("tool_choice_relaxed", "provider", c.Provider, "model", c.ProviderModelID)
+	return true
+}
+
+func addDropped(dropped []string, p string) []string {
+	if slices.Contains(dropped, p) {
+		return dropped
+	}
+	out := append(slices.Clone(dropped), p)
+	slices.Sort(out)
+	return out
+}
+
 // setDroppedHeader reports parameters router0 removed because the serving
 // model rejects them (X-Router0-Dropped-Params: temperature,top_p).
 func setDroppedHeader(w http.ResponseWriter, dropped []string) {
@@ -607,6 +628,10 @@ func (h *InferenceHandler) serveBlocking(w http.ResponseWriter, r *http.Request,
 		req.Stream = false
 		dp := applyCompat(&req, c)
 		out, err := prov.Complete(ctx, &req, apiKey)
+		if err != nil && relaxToolChoice(&req, err, c) {
+			dp = addDropped(dp, providers.ParamToolChoice)
+			out, err = prov.Complete(ctx, &req, apiKey)
+		}
 		if err != nil {
 			return err
 		}
@@ -696,6 +721,10 @@ func (h *InferenceHandler) serveStream(w http.ResponseWriter, r *http.Request, r
 		req.Stream = true
 		dp := applyCompat(&req, c)
 		ch, err := prov.Stream(sctx, &req, apiKey)
+		if err != nil && relaxToolChoice(&req, err, c) {
+			dp = addDropped(dp, providers.ParamToolChoice)
+			ch, err = prov.Stream(sctx, &req, apiKey)
+		}
 		if err != nil {
 			return fail(err)
 		}

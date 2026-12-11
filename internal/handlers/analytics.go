@@ -189,6 +189,11 @@ func (h *AnalyticsHandler) Overview(w http.ResponseWriter, r *http.Request) {
 		fail(err)
 		return
 	}
+	causes, causeSeries, err := analytics.ErrorCauses(ctx, h.db, f, bucket, 8, totals.Requests)
+	if err != nil {
+		fail(err)
+		return
+	}
 	failovers, err := h.requests(ctx, f, requestFilter{FailoverOnly: true, Limit: 10})
 	if err != nil {
 		fail(err)
@@ -209,6 +214,7 @@ func (h *AnalyticsHandler) Overview(w http.ResponseWriter, r *http.Request) {
 		"series": analytics.Fill(all, f.From, f.To, bucket), "series_by_group": grouped,
 		"breakdown": breakdowns, "latency": latency,
 		"failures": failures, "final_errors": finalErrs, "recent_failovers": failovers,
+		"error_causes": causes, "error_series_by_cause": causeSeries,
 		"options": opts,
 	})
 }

@@ -1,8 +1,10 @@
 'use client';
 import Link from 'next/link';
 import clsx from 'clsx';
-import type { AnalyticsFailure, AnalyticsFinalError, AnalyticsQuery, AnalyticsStats, RequestLog } from '@/lib/api';
+import type { AnalyticsErrorCause, AnalyticsFailure, AnalyticsFinalError, AnalyticsQuery, AnalyticsStats, RequestLog } from '@/lib/api';
 import FailoverTrail from '@/components/FailoverTrail';
+import { Swatch, OTHER } from '@/components/charts';
+import { errorAction } from '@/lib/errorActions';
 import { fmtTime, inputCls, tdCls, thCls } from '@/components/ui';
 import { msFmt, numFmt, usdFmt } from '@/components/charts';
 
@@ -258,5 +260,68 @@ export function RequestList({ rows, empty }: { rows: RequestLog[]; empty: string
         </li>
       ))}
     </ul>
+  );
+}
+
+/** A short label for a cause (chart legend and tooltip). */
+export function causeLabel(c: AnalyticsErrorCause): string {
+  if (c.key === 'other') return 'Other causes';
+  const msg = c.error_message?.replace(/^The model returned the following errors:\s*/i, '');
+  const what = msg ? (msg.length > 48 ? `${msg.slice(0, 47)}…` : msg) : c.error_code;
+  return `${c.model} · ${what}`;
+}
+
+/**
+ * Failed requests ranked by cause, with each cause's share of failures and the
+ * error-rate points it adds (so the rows sum to the error rate).
+ */
+export function ErrorCausesTable({ rows, colors }: { rows: AnalyticsErrorCause[]; colors?: Map<string, string> }) {
+  if (rows.length === 0) return <p className="px-5 py-6 text-sm text-neutral-500">No failed requests.</p>;
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <caption className="sr-only">Error causes</caption>
+        <thead>
+          <tr className="border-b border-neutral-800">
+            {['Cause', 'Model', 'Returned', 'Failed', 'Of errors', 'Adds to error rate', 'What to do', 'Last'].map((h) => <th key={h} scope="col" className={thCls}>{h}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((c) => {
+            const a = errorAction(c.error_code, c.error_message);
+            const label = causeLabel(c);
+            return (
+              <tr key={c.key} className="border-b border-neutral-800/50 align-top">
+                <td className={`${tdCls} max-w-[26rem]`}>
+                  <div className="flex items-start gap-2">
+                    {colors && <span className="mt-1"><Swatch color={colors.get(label) ?? OTHER} /></span>}
+                    <div className="min-w-0">
+                      <p className="line-clamp-2 text-xs text-neutral-200" title={c.error_message ?? ''}>{c.error_message ?? (c.key === 'other' ? 'Smaller causes, merged' : 'Refused before reaching a provider')}</p>
+                      {c.provider && <p className="mt-0.5 font-mono text-[11px] text-neutral-500">{c.provider}{c.provider_error_code ? ` · ${c.provider_error_code}` : ''}</p>}
+                    </div>
+                  </div>
+                </td>
+                <td className={`${tdCls} font-mono text-xs`}>{c.model}</td>
+                <td className={`${tdCls} whitespace-nowrap font-mono text-xs`}>{c.http_status ? `${c.http_status} ` : ''}{c.error_code}</td>
+                <td className={tdCls}>{c.count.toLocaleString()}</td>
+                <td className={tdCls}>
+                  <div className="flex items-center gap-2">
+                    <span className="h-1.5 w-16 overflow-hidden rounded-full bg-neutral-800" aria-hidden>
+                      <span className="block h-full rounded-full bg-red-400" style={{ width: `${Math.min(100, c.share * 100)}%` }} />
+                    </span>
+                    <span className="text-xs">{pct(c.share)}</span>
+                  </div>
+                </td>
+                <td className={`${tdCls} font-mono text-xs`} title="Percentage points of the error rate from this cause">+{pct(c.rate_contribution)}</td>
+                <td className={`${tdCls} max-w-[20rem] text-xs text-neutral-400`}>
+                  {a.text}{a.href && <> <Link href={a.href} className="text-indigo-400 hover:underline">Open</Link></>}
+                </td>
+                <td className={`${tdCls} whitespace-nowrap text-xs`}>{fmtTime(c.last_at)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }

@@ -6,7 +6,7 @@ import { getAnalytics, type AnalyticsGroup, type AnalyticsOverview } from '@/lib
 import { Card, ErrorBanner, Loading, PageHeader } from '@/components/ui';
 import { colorMap, LineSeries, msFmt, numFmt, StackedBars, StatTile, usdFmt } from '@/components/charts';
 import {
-  BreakdownTable, emptyFilter, FailuresTable, FilterBar, FinalErrors, LatencyTable, pct, RequestList, toQuery, type FilterState,
+  BreakdownTable, causeLabel, emptyFilter, ErrorCausesTable, FailuresTable, FilterBar, FinalErrors, LatencyTable, pct, RequestList, toQuery, type FilterState,
 } from '@/components/analytics';
 
 const GROUPS: { id: AnalyticsGroup; label: string }[] = [
@@ -55,6 +55,10 @@ function Overview({ data, group, setGroup, loading, filter }: {
   const costRows = data.series_by_group.map((p) => ({ start: p.start, key: p.key ?? '', value: p.estimated_cost_usd }));
   const tokenRows = data.series_by_group.map((p) => ({ start: p.start, key: p.key ?? '', value: p.input_tokens + p.output_tokens }));
   const errRate = data.series.map((p) => (p.requests > 0 ? p.errors / p.requests : null));
+  const causes = data.error_causes ?? [];
+  const causeName = new Map(causes.map((c) => [c.key, causeLabel(c)]));
+  const causeColors = useMemo(() => colorMap(causes.filter((c) => c.key !== 'other').map(causeLabel)), [causes]);
+  const causeRows = (data.error_series_by_cause ?? []).map((p) => ({ start: p.start, key: causeName.get(p.key) ?? 'Other', value: p.errors }));
   const tokenIdByName = new Map(data.options.tokens.map((x) => [x.name, x.id]));
   const rangeQS = filter.range === 'custom' ? `from=${filter.from}${filter.to ? `&to=${filter.to}` : ''}` : `range=${filter.range}`;
   const groupLabel = GROUPS.find((g) => g.id === group)?.label ?? group;
@@ -97,7 +101,7 @@ function Overview({ data, group, setGroup, loading, filter }: {
         </div>
       </Card>
 
-      <Card title={`Error rate per ${data.bucket}`}>
+      <Card title={`Error rate per ${data.bucket} and what causes it`}>
         <div className="p-5">
           <LineSeries buckets={buckets} values={errRate} bucket={data.bucket} format={(v) => pct(v)} label="Error rate"
             detail={(i) => {
@@ -110,7 +114,21 @@ function Overview({ data, group, setGroup, loading, filter }: {
                 </>
               );
             }} />
+          {causes.length > 0 && (
+            <div className="mt-6">
+              <p className="mb-2 text-xs font-medium text-neutral-400">Failed requests by cause</p>
+              <StackedBars buckets={buckets} rows={causeRows} bucket={data.bucket} format={numFmt} label="Failed requests by cause over time" colors={causeColors} height={150} />
+            </div>
+          )}
         </div>
+        {causes.length > 0 && (
+          <div className="border-t border-neutral-800">
+            <p className="px-5 pt-4 text-xs text-neutral-500">
+              What makes up the {pct(t.error_rate)} error rate: each cause&apos;s share of failed requests and the points it adds to the rate.
+            </p>
+            <ErrorCausesTable rows={causes} colors={causeColors} />
+          </div>
+        )}
       </Card>
 
       <div className="grid gap-6 xl:grid-cols-2">

@@ -523,3 +523,68 @@ func TestInference_DropsParamsTheModelRejects(t *testing.T) {
 		t.Fatalf("stream dropped %q", resp.Header.Get("X-Router0-Dropped-Params"))
 	}
 }
+
+func TestInference_RelaxesForcedToolChoice(t *testing.T) {
+	r := newRigResolver(t, []string{"fakea", "fakeb"}, stubResolver{name: "claude", entries: []catalog.Entry{
+		{Canonical: "claude", Provider: "fakea", ProviderModelID: "anthropic/claude-sonnet-5.5", Kind: "chat"},
+		{Canonical: "claude", Provider: "fakeb", ProviderModelID: "claude-haiku-5-5", Kind: "chat"},
+	}})
+	rejection := &providers.ProviderError{Class: providers.ErrorClassBadRequest, HTTP: 400, Code: "invalid_request_error",
+		Message: `tool_choice: type "tool" and "any" are not supported for this model.`}
+	// fakeb has no compat rule: it rejects a forced tool_choice like Anthropic does.
+	r.b.complete = func(key string) (*providers.ChatResponse, error) {
+		if tc := r.b.reqs[len(r.b.reqs)-1].ToolChoice; tc != "auto" {
+			return nil, rejection
+		}
+		return okResp("ok")
+	}
+	r.a.complete = func(key string) (*providers.ChatResponse, error) { return okResp("ok") }
+	const req = `{"model":"claude","messages":[{"role":"user","content":"hi"}],
+	  "tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}],
+	  "tool_choice":{"type":"function","function":{"name":"f"}}}`
+
+	// Sonnet 5.5: relaxed by the compat rule before the call.
+	resp := r.post(t, req, map[string]string{"X-Router0-Providers": "fakea"})
+	_ = decode(t, resp)
+	if resp.StatusCode != 200 || resp.Header.Get("X-Router0-Dropped-Params") != "tool_choice" {
+		t.Fatalf("status %d dropped %q", resp.StatusCode, resp.Header.Get("X-Router0-Dropped-Params"))
+	}
+	if got := r.a.reqs[len(r.a.reqs)-1]; got.ToolChoice != "auto" || len(got.Tools) != 1 {
+		t.Fatalf("sonnet 5.5 request: tool_choice %v tools %d", got.ToolChoice, len(got.Tools))
+	}
+
+	// A model without a rule: rejected once, retried with "auto" on the same key.
+	n := r.b.callCount()
+	resp = r.post(t, req, map[string]string{"X-Router0-Providers": "fakeb"})
+	_ = decode(t, resp)
+	if resp.StatusCode != 200 || resp.Header.Get("X-Router0-Dropped-Params") != "tool_choice" {
+		t.Fatalf("status %d dropped %q", resp.StatusCode, resp.Header.Get("X-Router0-Dropped-Params"))
+	}
+	if r.b.callCount()-n != 2 {
+		t.Fatalf("calls %v", r.b.calls[n:])
+	}
+
+	// Streaming retry.
+	r.b.stream = func(ctx context.Context, key string) (<-chan providers.ChatChunk, error) {
+		if tc := r.b.reqs[len(r.b.reqs)-1].ToolChoice; tc != "auto" {
+			return nil, rejection
+		}
+		return chunks(providers.ChatChunk{Content: "x"}, providers.ChatChunk{Done: true}), nil
+	}
+	resp = r.post(t, strings.Replace(req, `"model":"claude"`, `"model":"claude","stream":true`, 1), map[string]string{"X-Router0-Providers": "fakeb"})
+	_, _ = readSSE(t, resp)
+	if resp.StatusCode != 200 || resp.Header.Get("X-Router0-Dropped-Params") != "tool_choice" {
+		t.Fatalf("stream status %d dropped %q", resp.StatusCode, resp.Header.Get("X-Router0-Dropped-Params"))
+	}
+
+	// tool_choice "auto" is untouched and other 400s are not retried.
+	r.b.complete = func(key string) (*providers.ChatResponse, error) {
+		return nil, pe(providers.ErrorClassBadRequest, 400, 0)
+	}
+	n = r.b.callCount()
+	resp = r.post(t, req, map[string]string{"X-Router0-Providers": "fakeb"})
+	_ = decode(t, resp)
+	if resp.StatusCode != 400 || r.b.callCount()-n != 1 {
+		t.Fatalf("status %d calls %v", resp.StatusCode, r.b.calls[n:])
+	}
+}

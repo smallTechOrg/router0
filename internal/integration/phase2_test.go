@@ -323,13 +323,23 @@ func TestPhase2_AnthropicToolCalling(t *testing.T) {
 	for _, sc := range scenarios {
 		assertToolResponse(t, tn.toolChat(tok, "claude-sonnet-5-5", sc, false, nil), sc)
 	}
-	// forced tool_choice and tools are translated to the Messages API shape
-	r := tn.toolChat(tok, "claude-sonnet-5-5", "single", false, J{"tool_choice": J{"type": "function", "function": J{"name": "get_weather"}}})
+	// forced tool_choice and tools are translated to the Messages API shape (Haiku 4.5 accepts forced tool use)
+	forced := J{"tool_choice": J{"type": "function", "function": J{"name": "get_weather"}}}
+	r := tn.toolChat(tok, "claude-haiku-4-5", "single", false, forced)
 	assertToolResponse(t, r, "single")
 	b := lastBody(t, e.anth)
 	if str(dig(b, "tool_choice", "type")) != "tool" || str(dig(b, "tool_choice", "name")) != "get_weather" ||
 		str(dig(b, "tools", 0, "name")) != "get_weather" || str(dig(b, "tools", 0, "input_schema", "type")) != "object" {
 		t.Fatalf("anthropic request tools/tool_choice: %v", b)
+	}
+	// Sonnet 5.5 rejects forced tool use: router0 relaxes it to auto and says so (SMA-198)
+	r = tn.toolChat(tok, "claude-sonnet-5-5", "single", false, forced)
+	assertToolResponse(t, r, "single")
+	if b := lastBody(t, e.anth); str(dig(b, "tool_choice", "type")) != "auto" || str(dig(b, "tools", 0, "name")) != "get_weather" {
+		t.Fatalf("sonnet 5.5 tool_choice not relaxed: %v", b)
+	}
+	if r.header.Get("X-Router0-Dropped-Params") != "tool_choice" {
+		t.Fatalf("dropped params header: %q", r.header.Get("X-Router0-Dropped-Params"))
 	}
 	// a full chain: the final request carries tool_use / tool_result blocks with matching ids
 	res := e.loop(tok, "claude-sonnet-5-5", "chain", false)

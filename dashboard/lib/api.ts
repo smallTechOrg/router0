@@ -450,6 +450,24 @@ export interface AnalyticsFailure {
   recovered: number;
   last_at: string;
 }
+/** Why requests failed: error code, model and the provider error behind it. */
+export interface AnalyticsErrorCause {
+  /** "c1", "c2", ... by count; "other" merges the rest. */
+  key: string;
+  error_code: string;
+  http_status?: number;
+  model: string;
+  provider: string | null;
+  provider_error_code: string | null;
+  error_message: string | null;
+  count: number;
+  /** Fraction of failed requests. */
+  share: number;
+  /** Fraction of all requests: the error-rate points this cause adds. */
+  rate_contribution: number;
+  last_at: string;
+}
+export interface AnalyticsErrorCausePoint { start: string; key: string; errors: number }
 export interface AnalyticsFinalError { error_code: string; http_status?: number; count: number }
 export type AnalyticsGroup = 'token' | 'model' | 'provider' | 'alias' | 'kind';
 export interface AnalyticsQuery {
@@ -478,6 +496,8 @@ export interface AnalyticsOverview {
   latency: AnalyticsStats[];
   failures: AnalyticsFailure[];
   final_errors: AnalyticsFinalError[];
+  error_causes?: AnalyticsErrorCause[];
+  error_series_by_cause?: AnalyticsErrorCausePoint[];
   recent_failovers: RequestLog[];
   options: { tokens: { id: string; name: string; revoked: boolean }[]; models: string[]; providers: string[]; aliases: string[] };
 }

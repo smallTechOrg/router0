@@ -23,6 +23,9 @@ const (
 	ParamTemperature = "temperature"
 	ParamTopP        = "top_p"
 	ParamStop        = "stop"
+	// ParamToolChoice is reported when a forced tool_choice ("required" or a
+	// named function) is relaxed to "auto"; the tools themselves are kept.
+	ParamToolChoice = "tool_choice"
 )
 
 // ModelRule describes how requests to one model family are adapted.
@@ -34,6 +37,9 @@ type ModelRule struct {
 	// ClaudeSchema rewrites a json_schema response_format for Claude structured
 	// outputs (see ClaudeSchema).
 	ClaudeSchema bool
+	// NoForcedToolChoice relaxes a forced tool_choice to "auto" (see
+	// RelaxForcedToolChoice).
+	NoForcedToolChoice bool
 }
 
 var modelRules = []ModelRule{
@@ -66,6 +72,15 @@ var modelRules = []ModelRule{
 		Name:         "claude-structured-outputs",
 		Match:        func(f Family) bool { return f.Claude },
 		ClaudeSchema: true,
+	},
+	{
+		// Verified 2026-12 (router0 request logs, Anthropic and Mesh API):
+		// Claude Sonnet 5.5 answers 400 "tool_choice: type "tool" and "any" are
+		// not supported for this model". Models not listed here that reject it
+		// are handled by a one-time retry (IsForcedToolChoiceRejection).
+		Name:               "claude-no-forced-tool-choice",
+		Match:              func(f Family) bool { return f.Claude && f.Tier == "sonnet" && f.AtLeast(5, 5) },
+		NoForcedToolChoice: true,
 	},
 	{
 		// OpenAI reasoning models (GPT-5 family, o-series): "Unsupported
@@ -168,6 +183,10 @@ func ApplyModelCompat(req *ChatRequest) (dropped []string) {
 		if r.ClaudeSchema {
 			req.ResponseFormat = ClaudeResponseFormat(req.ResponseFormat)
 		}
+		if r.NoForcedToolChoice && RelaxForcedToolChoice(req) && !seen[ParamToolChoice] {
+			seen[ParamToolChoice] = true
+			dropped = append(dropped, ParamToolChoice)
+		}
 	}
 	sort.Strings(dropped)
 	return dropped
@@ -192,6 +211,42 @@ func dropParam(req *ChatRequest, p string) bool {
 		}
 	}
 	return false
+}
+
+// isForcedToolChoice reports whether an OpenAI-style tool_choice forces tool
+// use: "required" (or Anthropic's "any"), or an object naming a function/tool.
+func isForcedToolChoice(tc any) bool {
+	switch v := tc.(type) {
+	case string:
+		return v == "required" || v == "any"
+	case map[string]any:
+		t, _ := v["type"].(string)
+		return t == "function" || t == "tool" || t == "required" || t == "any"
+	}
+	return false
+}
+
+// RelaxForcedToolChoice replaces a forced tool_choice with "auto" and reports
+// whether it did. The model still sees the tools and usually calls the one the
+// prompt asks for, but it may also answer in text.
+func RelaxForcedToolChoice(req *ChatRequest) bool {
+	if !isForcedToolChoice(req.ToolChoice) {
+		return false
+	}
+	req.ToolChoice = "auto"
+	return true
+}
+
+// IsForcedToolChoiceRejection reports whether err is a provider's 400 refusing
+// a forced tool_choice for the model (Anthropic and Bedrock via Mesh: "tool_choice:
+// type "tool" and "any" are not supported for this model").
+func IsForcedToolChoiceRejection(err error) bool {
+	pe, ok := err.(*ProviderError)
+	if !ok || pe.HTTP != 400 {
+		return false
+	}
+	m := strings.ToLower(pe.Message)
+	return strings.Contains(m, "tool_choice") && strings.Contains(m, "not supported")
 }
 
 // ---- JSON schema rewrite for Claude structured outputs ----
