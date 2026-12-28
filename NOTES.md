@@ -81,3 +81,7 @@ Pivot: Zer0 Router → router0, a model-name-routed, multi-tenant (org) BYOK gat
 - Baseline before any change: build, vet, unit and integration suites green on a separate database (`router0_search_test`), so parallel sessions using `router0_test` do not interfere.
 - Friction: the root session read code and was about to implement before writing the spec, and skipped the short intake for this capability. Lesson: "add a capability" still starts with a short intake and the spec.
 - The spec step found two things the design had missed: on-demand model discovery would have exhausted Tavily's `/usage` limit (10 calls per 10 minutes), and Tavily's 422 body echoes the caller's input.
+- The search contract started with our own field names and was changed mid-build to the common search API format (Perplexity's, also LiteLLM's). Lesson: check for an existing standard before inventing an API shape.
+- The spec and code workers ran in parallel in one worktree, so a contract change could not reach them; it was applied as separate passes, spec first.
+- The review found that the live smoke would have passed with every date null, and would have left the real key in the test database. Lesson: a live smoke must assert exactly what only the real provider can prove, and clean up its secrets. The older `make smoke` tests use the same tenant helper without cleanup and still have that problem.
+- Provider error messages can echo the caller's input, so redaction happens in the adapter, before anything is stored.
