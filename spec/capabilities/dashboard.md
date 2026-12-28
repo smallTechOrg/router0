@@ -36,7 +36,7 @@ Replaces the pool-status page. Cards: live tokens, active keys by provider, requ
 curl $ROUTER0_URL/v1/chat/completions -H "Authorization: Bearer r0-sk-…" \
   -H "Content-Type: application/json" -d '{"model":"llama-3.3-70b","messages":[{"role":"user","content":"hi"}]}'
 ```
-(SMA-160) A second copyable snippet shows `POST /v1/embeddings` with an array input (`{"model":"mistralai/mistral-embed","input":["first text","second text"]}`), with a note on `dimensions`, `encoding_format`, `router0.kind` in `/v1/models` and a link to Aliases. (Phase 10) A third snippet shows `POST /v1/search` (`{"query":"Bengaluru metro","topic":"news","max_results":5}`), with a note that it needs a Tavily key and a link to Provider Keys.
+(SMA-160) A second copyable snippet shows `POST /v1/embeddings` with an array input (`{"model":"mistralai/mistral-embed","input":["first text","second text"]}`), with a note on `dimensions`, `encoding_format`, `router0.kind` in `/v1/models` and a link to Aliases. (Phase 10) A third snippet shows `POST /v1/search` (`{"query":"Bengaluru metro","search_recency_filter":"week","max_results":5}`), with a note that it needs a Tavily key and a link to Provider Keys.
 
 A new user with no tokens sees a "Create your first service token" call-to-action linking to Tokens.
 

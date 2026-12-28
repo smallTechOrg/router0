@@ -326,7 +326,7 @@ Optional smoke: `TestSmokeOpenRouterBalance` (needs `TEST_OPENROUTER_KEY`): the 
 
 ## Phase 10: Web search with Tavily (SMA-284)
 
-**Goal:** a service calls `POST /v1/search` and gets web results in one provider-neutral shape, with the same tokens, budgets, failover, request log and cost estimates as chat. First caller: the #local backend (city news in India), which filters the results itself.
+**Goal:** a service calls `POST /v1/search` and gets web results in the common search API format (Perplexity's Search API, also used by LiteLLM's gateway), whichever provider answers, with the same tokens, budgets, failover, request log and cost estimates as chat. First caller: the #local backend (city news in India), which filters the results itself.
 
 Capabilities: web-search (api.md › `POST /v1/search`), provider-adapters (Tavily), error-classification (its rules), credit-tracking (per-credit cost), observability and dashboard (`search` kind).
 
@@ -340,7 +340,7 @@ Capabilities: web-search (api.md › `POST /v1/search`), provider-adapters (Tavi
 | Slice | Owns | Depends on |
 |-------|------|------------|
 | **10A Schema** | `migrations/000031_request_kind_search.{up,down}.sql` (new), `internal/db/migrate_search_test.go` (new) | — |
-| **10B Tavily adapter & price** | `internal/providers/search.go`, `internal/providers/tavily.go`, `internal/providers/tavily_test.go`, `internal/providers/testdata/tavily/`, `internal/pricing/search.go`, `internal/pricing/search_test.go` (all new), `internal/providers/adapters_test.go` (its fixed list of registered providers gains `tavily`) | — |
+| **10B Tavily adapter & price** | `internal/providers/search.go`, `internal/providers/tavily.go`, `internal/providers/tavily_countries.go`, `internal/providers/tavily_test.go`, `internal/providers/testdata/tavily/`, `internal/pricing/search.go`, `internal/pricing/search_test.go` (all new), `internal/providers/adapters_test.go` (its fixed list of registered providers gains `tavily`) | — |
 | **10C Endpoint** | `internal/handlers/search.go`, `internal/handlers/search_test.go` (new), `internal/server/router.go` | 10B contracts |
 | **10D Filters, key test & catalog skip** | `internal/handlers/analytics.go`, `internal/handlers/pool.go`, `internal/handlers/keys.go`, `internal/handlers/requestlog_test.go`, `internal/analytics/analytics.go`, `internal/mcp/tools.go`, `internal/mcp/server_test.go`, `internal/catalog/ondemand.go`, `internal/catalog/scheduler.go`, `internal/catalog/aliases.go`, `internal/catalog/search_only_db_test.go` (new) | 10B contract `providers.ServesModels` |
 | **10E Dashboard** | `dashboard/` | api.md |
@@ -354,11 +354,11 @@ Order: 10A, 10B and 10E in parallel; 10C and 10D start with them against the 10B
 - **10C:** `search.go` holds the constants `web-search` (canonical name), `search` (request kind; not a catalog kind) and the provider order `tavily`, `anthropic`; providers without a `Searcher` are left out, so `anthropic` has no effect until Phase 11.
 - **10D:** the kind checks and their messages in `analytics.go`, `pool.go` and the usage filter of `tools.go`. The `kind` argument of `list_models` stays `chat` | `embedding`: search is not a model. `keys.go` gets the Tavily label and skips the refresh after a test of a search-only provider. `catalog/aliases.go`: `ModelsByProvider` leaves search-only providers out, so the alias editor does not offer them.
 - **10E:** kind types and the label map in `lib/api.ts`, the filter and badges in `components/analytics.tsx` and `app/dashboard/requests/page.tsx`, the kind card title in `app/dashboard/analytics/page.tsx`, the key hint and notices in `app/dashboard/keys/page.tsx`, the help text in `app/dashboard/routing/page.tsx`, the snippet in `app/dashboard/page.tsx`.
-- **10F:** the Tavily mock serves `POST /search` and `GET /usage` with Tavily's real shapes (from its API reference, not a friendlier version): HTTP dates, one undated result, `raw_content` only when asked, `usage.credits`, `detail.error` and the 422 `detail` array. Keys: `tvly-mock-ok-*`, `-429-<secs>-*`, `-401-*`, `-500-*`, `-400-*` (echoes the query in its message), plus `-432-*`, `-433-*`, `-422-*` and `-empty-*` (no results), which are new and local to `tavily.go`. `cmd/mockprovider` adds it on `:9906`; `newEnv` starts it and `newRealEnv` clears `TAVILY_BASE_URL`. `Makefile` gains `gate-phase10` and `smoke-search`.
+- **10F:** the Tavily mock serves `POST /search` and `GET /usage` with Tavily's real field names and shapes (from its API reference, not router0's names or a friendlier version): HTTP dates, one undated result, `raw_content` only when asked, `usage.credits`, `detail.error` and the 422 `detail` array. Keys: `tvly-mock-ok-*`, `-429-<secs>-*`, `-401-*`, `-500-*`, `-400-*` (echoes the query in its message), plus `-432-*`, `-433-*`, `-422-*` and `-empty-*` (no results), which are new and local to `tavily.go`. `cmd/mockprovider` adds it on `:9906`; `newEnv` starts it and `newRealEnv` clears `TAVILY_BASE_URL`. `Makefile` gains `gate-phase10` and `smoke-search`.
 
 ### Integration tests required in `internal/integration/phase10_test.go`
 
-`TestPhase10_Search` (result fields, content on and off, undated and empty results, headers, log row, cost), `TestPhase10_Validation`, `TestPhase10_KeyFailover` (432 key, then a good key; the next request skips the first), `TestPhase10_FinalErrors` (402, 429 with `Retry-After`, 400, 503; no message mentions a missing model), `TestPhase10_AuthErrorDisablesKey`, `TestPhase10_NotConfigured`, `TestPhase10_ProviderOrder` (org priority ignored, header override respected), `TestPhase10_Budgets` (token and key), `TestPhase10_Allowlist`, `TestPhase10_KindFilters` (request log, analytics, `group_by=kind`, nothing unpriced), `TestPhase10_NoContentStored`, `TestPhase10_ChatUnaffected` (`/v1/models` unchanged; unknown chat model makes no `/usage` call; a key test makes exactly one). Each implements the matching criteria in web-search.md.
+`TestPhase10_Search` (result fields, `id`, `raw_content` on and off, options under Tavily's names, undated and empty results, headers, log row, cost), `TestPhase10_Validation` (including the unsupported fields of the common format and `null` values), `TestPhase10_KeyFailover` (432 key, then a good key; the next request skips the first), `TestPhase10_FinalErrors` (402, 429 with `Retry-After`, 400 from Tavily and for a country Tavily has no name for, 503; no message mentions a missing model), `TestPhase10_AuthErrorDisablesKey`, `TestPhase10_NotConfigured`, `TestPhase10_ProviderOrder` (org priority ignored, header override respected), `TestPhase10_Budgets` (token and key), `TestPhase10_Allowlist`, `TestPhase10_KindFilters` (request log, analytics, `group_by=kind`, nothing unpriced), `TestPhase10_NoContentStored`, `TestPhase10_ChatUnaffected` (`/v1/models` unchanged; unknown chat model makes no `/usage` call; a key test makes exactly one). Each implements the matching criteria in web-search.md.
 
 ### Gate (exact command)
 
@@ -395,13 +395,13 @@ TAVILY_API_KEY="$TAVILY_API_KEY" \
 go test -tags 'integration smoke' ./internal/integration/... -run 'TestSmokeTavily' -count=1 -v
 ```
 
-`make smoke-search` runs the same. `TestSmokeTavily` skips with "TAVILY_API_KEY not set: live Tavily search not tested" when the variable is empty; a skip is not a pass. With a key it runs two searches through the gateway (two credits): city news with `topic: "news"` and a date window, and a general search with `country: "india"` and `include_content: true`. It asserts at least one result each, `http(s)` URLs, non-empty titles and snippets, a parseable or `null` date, page text on at least one result, and a log row with `kind = search` and cost 0.008. The phase is done when the gate passes and this smoke has passed once with a real key.
+`make smoke-search` runs the same. `TestSmokeTavily` skips with "TAVILY_API_KEY not set: live Tavily search not tested" when the variable is empty; a skip is not a pass. With a key it runs two searches through the gateway (two credits): one with `search_recency_filter: "week"`, and one with `country: "IN"` and `include_raw_content: true`. It asserts at least one result each, `http(s)` URLs, non-empty titles and snippets, a parseable or `null` date, page text on at least one result, and a log row with `kind = search` and cost 0.008. The phase is done when the gate passes and this smoke has passed once with a real key.
 
 ### How the user tests it
 
 1. Get a free key at app.tavily.com. In the dashboard open Provider Keys, choose "Tavily (web search)", paste the `tvly-…` key and click Test: it says the key was accepted.
-2. With a service token in `T`: `curl -s -D - localhost:8080/v1/search -H "Authorization: Bearer $T" -H 'Content-Type: application/json' -d '{"query":"Bengaluru metro","topic":"news","max_results":5}'` → 200, `X-Router0-Provider: tavily`, up to five results with links and dates (some dates may be `null`).
-3. Replace the body with `{"query":"Bengaluru metro","country":"india","include_content":true}` → each result also has `content`. Add `"topic":"news"` to that body → 400 naming `country`.
+2. With a service token in `T`: `curl -s -D - localhost:8080/v1/search -H "Authorization: Bearer $T" -H 'Content-Type: application/json' -d '{"query":"Bengaluru metro","search_recency_filter":"week","max_results":5}'` → 200, `X-Router0-Provider: tavily`, up to five results with links and dates (some dates may be `null`).
+3. Replace the body with `{"query":"Bengaluru metro","country":"IN","include_raw_content":true}` → each result also has `raw_content`. Add `"search_recency_filter":"hour"` to that body → 400 naming `search_recency_filter`.
 4. Requests page: both searches show a "web search" badge and about $0.008 each. Analytics: Request kind "Web search" narrows the page to them.
 5. Remove the Tavily key and search again → 404 `search_not_configured` saying what to do.
 
@@ -415,15 +415,22 @@ Capabilities: web-search (second provider, option support), provider-adapters (`
 
 **Open: check against Anthropic's documentation before building, and record the answers in provider-adapters.md:**
 - the current web search tool version, and which Claude models accept it;
-- the price: any charge per search, and how the tokens of the results are billed;
-- whether readable page text or a snippet is returned with each result, and in what form dates come. If there is none, `snippet` and `content` are `null` (the Phase 10 contract already allows it);
-- which options it supports (domain lists, dates, country, number of results), and whether an organisation must switch the tool on;
-- how it reports a failed search: possibly inside a 200 answer, which must then be classified as a failure, not returned as an empty list.
+- whether an organisation must switch the tool on;
+- the form of `page_age`, so that it can be parsed into `date` (`null` if it cannot be parsed).
+
+**Known from Anthropic's documentation** (https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool):
+- Web search is a tool inside the Messages API; there is no standalone search endpoint.
+- Results carry `url`, `title`, `page_age` and `encrypted_content`. There is no readable page text, so a request with `include_raw_content: true` leaves Anthropic out (rule below). The only readable excerpt is the `cited_text` of citations, which not every result has.
+- There is no date filter. It takes `allowed_domains` or `blocked_domains`, not both. So a request with a date or recency filter, or with a `search_domain_filter` that mixes included and excluded domains, leaves Anthropic out (rule below).
+- `country` is an alpha-2 code, as in router0's request.
+- The price is $10 per 1,000 searches ($0.01 each) plus tokens.
+- Errors arrive inside a 200 answer. They must be classified as a failure, not returned as an empty list.
 
 **Decided:**
-- One Messages request per search; only the structured search results are read, never the model's text (agent.md › decision 8). The model id is configurable by `ROUTER0_ANTHROPIC_SEARCH_MODEL` (new); its default is chosen when building, after one real call.
-- Options are never dropped silently. `country` and `max_results` are best effort (`max_results` is always enforced by cutting the list). A provider that cannot honour a requested date window or domain list is left out of that request's plan; if nobody is left, the answer is `400 invalid_parameter` naming the option. The adapter declares this through an optional interface next to `Searcher`.
-- Cost = the tokens at the model's table price plus any search charge, `cost_source = 'table'`; tokens are logged. If a price cannot be confirmed, the request is `unknown` (unpriced), never $0.
+- Results are built from the structured `web_search_result` blocks: `url`, `title`, and `page_age` → `date`. `snippet` may be filled from the verbatim `cited_text` of citations; a result without a citation has `snippet: null` (the Phase 10 contract already allows it). The model's own text is never read, and the model is not asked to write out results as text, because it could alter or invent dates and links (agent.md › decision 8).
+- One Messages request per search. The model id is configurable by `ROUTER0_ANTHROPIC_SEARCH_MODEL` (new); its default is chosen when building, after one real call.
+- Options are never dropped silently. `country` and `max_results` are best effort (`max_results` is always enforced by cutting the list). A provider that cannot honour a requested date window, recency or domain list is left out of that request's plan. A provider that cannot return page text is left out of the plan when `include_raw_content` is true. If nobody is left, the answer is `400 invalid_parameter` naming the option. The adapter declares this through an optional interface next to `Searcher`.
+- Cost = the tokens at the model's table price plus the search charge, `cost_source = 'table'`; tokens are logged. If a price cannot be confirmed, the request is `unknown` (unpriced), never $0.
 - Cooldowns stay per key, so a search that runs an Anthropic key out of credits also stops chat on that key. That is correct: it is the same account.
 
 ### Slices
@@ -463,8 +470,8 @@ Live smoke (separate): the Phase 10 smoke command with `TEST_ANTHROPIC_KEY="$TES
 
 ### How the user tests it
 
-1. Keep an Anthropic key in Provider Keys and send the Phase 10 search with `-H 'X-Router0-Providers: anthropic'` → 200 in the same shape, `X-Router0-Provider: anthropic`.
-2. Remove the Tavily key and search without the header → still 200, now from Anthropic. The Requests page shows its tokens and cost.
+1. Keep an Anthropic key in Provider Keys and send the Phase 10 curl with the body `{"query":"Bengaluru metro","max_results":5}` (Claude has no recency filter) and `-H 'X-Router0-Providers: anthropic'` → 200 in the same shape, `X-Router0-Provider: anthropic`.
+2. Remove the Tavily key and send the same body without the header → still 200, now from Anthropic. The Requests page shows its tokens and cost.
 
 ---
 

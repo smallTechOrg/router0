@@ -6,6 +6,8 @@ Phase 10: `POST /v1/search` served by Tavily. Phase 11: Claude web search as the
 
 A backend service sends a search query with its service token and gets a provider-neutral list of web results. It does not know, or need to know, which search provider answered. First caller: the #local backend (city news in India), which filters the results itself.
 
+The request and response use the common search API format: Perplexity's Search API, which LiteLLM's gateway also uses for Tavily, Exa, Brave and others. Callers are not tied to a provider or to router0; the adapters absorb the differences. The only router0 extension is the request field `include_raw_content`.
+
 ## Inputs
 
 | Input | Type | Source | Required |
@@ -37,8 +39,10 @@ A backend service sends a search query with its service token and gets a provide
 
 ### Request
 
-- Validation happens before routing and is not logged, as for embeddings. The one cross-field rule beyond dates: `country` with `topic: "news"` is refused, because Tavily applies `country` only to the general topic and silently dropping it would mislead the caller.
-- `country` is lowercased and forwarded. router0 keeps no country list: a name Tavily does not know comes back as `400 upstream_rejected_request` with Tavily's message.
+- Validation happens before routing and is not logged, as for embeddings. Nothing the caller asks for is dropped silently: fields of the common format that router0 does not support are refused by name (list in api.md). Unknown fields are ignored.
+- `search_recency_filter` with a date filter is refused, because the two could contradict each other.
+- `country` is a two-letter code. The handler checks only its form; the adapter turns it into what the provider expects. Tavily wants country names, so its adapter has a map. A code Tavily has no name for is a `bad_request` from the adapter, without a network call, and the caller gets `400 upstream_rejected_request` naming the code.
+- `search_domain_filter` mixes included and excluded (`-`) domains in one list; the adapter splits it for the provider.
 - `country` raises results from that country in the ranking; it does not exclude others. Callers filter for themselves. Filtering of any kind is not part of router0.
 
 ### Routing
@@ -57,8 +61,9 @@ A backend service sends a search query with its service token and gets a provide
 ### Results
 
 - Provider order is kept (most relevant first). No de-duplication, re-ranking or filtering.
-- `published_date` is normalised to RFC 3339 in UTC. Tavily sends an HTTP date (`Tue, 11 Mar 2025 17:00:00 GMT`); RFC 3339 and `YYYY-MM-DD` are accepted too, and anything unparseable becomes `null`. It is the provider's best estimate and may be the last-updated date.
-- `start_date` / `end_date` do not remove results without a detectable date. Callers must handle `null`.
+- `date` is `YYYY-MM-DD` in UTC. Tavily sends an HTTP date (`Tue, 11 Mar 2025 17:00:00 GMT`) as `published_date`; RFC 3339 and `YYYY-MM-DD` are accepted too, and anything unparseable becomes `null`. It is the provider's one best estimate and may be the last-updated date. The common format's `last_updated` is left out rather than guessed.
+- `snippet` is `null` when the provider gives none; the common format always has a string. Claude (Phase 11) gives one only for results it cites (roadmap.md › Phase 11).
+- The date and recency filters do not remove results without a detectable date. Callers must handle `null`.
 - A result without a `url` is dropped. An answer that is not JSON or has no `results` array is a transient failure (`invalid_response`) and the plan moves on. An empty array is a success.
 
 ### Cost
@@ -68,7 +73,7 @@ A backend service sends a search query with its service token and gets a provide
 
 ### Privacy
 
-- The query, the domains, the results and page text are never stored or logged. Tavily error messages are stored like every provider's (sanitised), with two additions: the `input` value that Tavily echoes in 422 errors is never read, and any occurrence of the query in a message is replaced with `[query]` before the error leaves the adapter.
+- The query, the `search_domain_filter` entries, the results and page text are never stored or logged. Tavily error messages are stored like every provider's (sanitised), with two additions: the `input` value that Tavily echoes in 422 errors is never read, and any occurrence of the query or of a `search_domain_filter` entry (without the leading `-`) in a message is replaced with `[query]` or `[domain]` before the error leaves the adapter.
 
 ### Out of scope
 
@@ -76,8 +81,11 @@ Page extraction, crawling, caching, a search MCP tool, aliases for search, news 
 
 ## Success Criteria
 
-- [ ] With one Tavily key, `POST /v1/search {"query":"…"}` returns 200 with results that each have `url`, `title`, `snippet` and `published_date` (RFC 3339 or `null`), no `content` key, and `X-Router0-Provider: tavily`, `X-Router0-Canonical-Model: web-search`. With `include_content: true` every result has `content` (string or `null`).
-- [ ] The upstream body carries `search_depth: "basic"`, `include_published_date: true`, `include_usage: true` and the caller's options, and never `include_answer` or `auto_parameters`.
+- [ ] With one Tavily key, `POST /v1/search {"query":"…"}` returns 200 with `object: "search"`, `id` equal to `X-Router0-Request-Id`, results that each have `title`, `url`, `snippet` and `date` (`YYYY-MM-DD` or `null`), no `raw_content` or `last_updated` key, and `X-Router0-Provider: tavily`, `X-Router0-Canonical-Model: web-search`. With `include_raw_content: true` every result has `raw_content` (string or `null`).
+- [ ] The upstream body carries `search_depth: "basic"`, `include_published_date: true`, `include_usage: true` and the caller's options under Tavily's names, and never `include_answer` or `auto_parameters`.
+- [ ] `country: "in"` and `"IN"` both reach Tavily as `india`; `search_domain_filter: ["a.com", "-b.com"]` as `include_domains: ["a.com"]` and `exclude_domains: ["b.com"]`; `search_after_date_filter: "12/01/2026"` as `start_date: "2026-12-01"`; `search_recency_filter: "week"` as `time_range: "week"`.
+- [ ] A two-letter code Tavily has no name for → `400 upstream_rejected_request` naming the code, with no call to Tavily.
+- [ ] Each of these is a `400 invalid_parameter` with the field as `param`: a `query` array, `country: "india"`, `search_domain_filter: ["-"]`, `search_recency_filter: "hour"` or together with a date filter, a reversed date window (`search_before_date_filter`), and every unsupported field of the common format. The same optional fields sent as `null`, and unknown fields, change nothing.
 - [ ] Zero results → 200 with `"results": []`, logged as `success`.
 - [ ] Every validation rule in api.md returns `400 invalid_parameter` with the right `param` and makes no provider call.
 - [ ] Key A answers 432 and key B works → 200 from key B, trail `[A: insufficient_credits, B: success]`; the next request skips A without calling it.

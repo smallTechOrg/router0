@@ -147,34 +147,35 @@ Other fields are ignored. Validation failures are `400 invalid_request_error` wi
 
 ### `POST /v1/search` — Phase 10
 
-Web search. Not an OpenAI endpoint: the request and response are router0's own and name no provider. Same service-token auth, `X-Router0-Providers` override, token budgets (`402 token_budget_exceeded`), key order, cooldowns, failover, error classes and precedence, request log and `X-Router0-*` response headers as embeddings (`X-Router0-Canonical-Model` is always `web-search`; `X-Router0-Model` is the provider's search mode, `search-basic` for Tavily). There is no `model` field, no alias and no streaming. Rules: capabilities/web-search.md.
+Web search. Not an OpenAI endpoint: the request and response follow the common search API format (Perplexity's Search API, which LiteLLM's gateway also uses for Tavily, Exa, Brave and others). Callers are therefore not tied to a provider; the adapters absorb the differences. The only router0 extension is `include_raw_content`, which adds `raw_content` to each result. Errors keep router0's format. Same service-token auth, `X-Router0-Providers` override, token budgets (`402 token_budget_exceeded`), key order, cooldowns, failover, error classes and precedence, request log and `X-Router0-*` response headers as embeddings (`X-Router0-Canonical-Model` is always `web-search`; `X-Router0-Model` is the provider's search mode, `search-basic` for Tavily). There is no `model` field, no alias and no streaming. Rules: capabilities/web-search.md.
 
 Body:
 
 | Field | Required | Meaning |
 |-------|----------|---------|
-| `query` | yes | Non-empty string (whitespace only is empty). |
+| `query` | yes | Non-empty string (whitespace only is empty). The common format also allows an array; router0 does not: it is a 400 telling the caller to send one query. |
 | `max_results` | no | Integer 1–20, default 10. Fewer may come back. |
-| `topic` | no | `general` (default) or `news`. |
-| `country` | no | English country name, e.g. `india` (case-insensitive). Ranks results from that country higher; does not exclude others. Only with `topic: "general"`: together with `news` it is a 400. |
-| `start_date`, `end_date` | no | `YYYY-MM-DD`, by publish date. `end_date` may not be before `start_date`. Results without a detectable date are **not** removed. |
-| `include_domains` | no | Array of at most 300 non-empty strings: only these domains. |
-| `exclude_domains` | no | Array of at most 150 non-empty strings: never these domains. |
-| `include_content` | no | Boolean, default `false`. `true` adds each page's full text as `content` (much larger responses). |
+| `country` | no | ISO 3166-1 alpha-2 code, e.g. `IN` (case-insensitive). Anything but two ASCII letters is a 400. Ranks results from that country higher; does not exclude others. A code the provider does not know is `400 upstream_rejected_request`; the message names the code. |
+| `search_domain_filter` | no | Array of at most 200 strings of 1–253 characters. `example.com` includes a domain, `-example.com` excludes it; both may be mixed. `-` alone is a 400. |
+| `search_after_date_filter`, `search_before_date_filter` | no | `MM/DD/YYYY`, by publish date. The before date may not be earlier than the after date. Results without a detectable date are **not** removed. |
+| `search_recency_filter` | no | `day`, `week`, `month` or `year`. `hour`, which the common format allows, is a 400: no provider here supports it. Together with either date filter it is a 400. |
+| `include_raw_content` | no | router0 extension. Boolean, default `false`. `true` adds each page's full text as `raw_content` (much larger responses). |
 
-Other fields are ignored. Validation failures are `400 invalid_request_error` / `invalid_parameter` with `param` = the field (`country` for country with news, `end_date` for a reversed window), `400 invalid_json`, or `413 request_too_large` over 20 MiB; they come before routing and are not logged (as for embeddings).
+JSON `null` means "not given" for every field except `query`. These fields of the common format are not supported, and any value but `null` is a 400 naming the field, so that nothing is silently ignored: `max_tokens_per_page`, `search_type`, `search_language_filter`, `latitude`, `longitude`, `snapshot_as_of`, `last_updated_after_filter`, `last_updated_before_filter`, `display_server_time`. Unknown fields are ignored.
+
+Validation failures are `400 invalid_request_error` / `invalid_parameter` with `param` = the field (`search_before_date_filter` for a reversed window, `search_recency_filter` for recency with a date filter), `400 invalid_json`, or `413 request_too_large` over 20 MiB; they come before routing and are not logged (as for embeddings).
 
 **Success — 200**
 
 ```json
-{"object":"list","results":[
-  {"url":"https://example.com/metro","title":"Metro line opens","snippet":"The new line …",
-   "published_date":"2026-12-28T09:30:00Z","content":"Full page text …"},
-  {"url":"https://example.org/roads","title":"Road works","snippet":"Work starts …",
-   "published_date":null,"content":null}]}
+{"object":"search","id":"r0-3f9c…","results":[
+  {"title":"Metro line opens","url":"https://example.com/metro","snippet":"The new line …",
+   "date":"2026-12-28","raw_content":"Full page text …"},
+  {"title":"Road works","url":"https://example.org/roads","snippet":"Work starts …",
+   "date":null,"raw_content":null}]}
 ```
 
-`results` is in the provider's order, most relevant first. No results is a success with an empty array. `published_date` is RFC 3339 (UTC) or `null`; it is the provider's best estimate and can be the last-updated date, so callers must handle `null` and wrong dates. `snippet` is a string, or `null` if the serving provider gives none. `content` is present only when `include_content` is `true`, and is `null` when the page text is unavailable. The serving provider and request id are in the headers only.
+`id` is the router0 request id, the same as `X-Router0-Request-Id`. `results` is in the provider's order, most relevant first. No results is a success with an empty array. `date` is `YYYY-MM-DD` (UTC) or `null`; it is the provider's best estimate and can be the last-updated date, so callers must handle `null` and wrong dates. The common format's `last_updated` is left out, because router0 would have to guess it. `snippet` is a string, or `null` if the serving provider gives none (in the common format it is always a string). `raw_content` is present only when `include_raw_content` is `true`, and is `null` when the page text is unavailable. The serving provider is in the headers only.
 
 **Errors:** as for chat, except that nothing refers to a model:
 

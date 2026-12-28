@@ -57,9 +57,9 @@ Asking "why did billing-worker fail last night?" in natural language is a nice-t
 - Filtering, re-ranking, de-duplicating or summarising results with a model. Rejected: filtering belongs to the caller by design (the #local backend knows what counts as city news), and it would add cost and delay to every search. Tavily's own generated answer (`include_answer`) stays off for the same reason.
 - Guessing a missing publish date with a model. Rejected: `null` is honest; a guessed date is not.
 
-**Phase 10:** a plain HTTP call and a field mapping. No model is involved in router0.
+**Phase 10:** a plain HTTP call and a fixed mapping between the common search API format and Tavily's fields. No model is involved in router0.
 
-**Phase 11:** Claude web search is a tool that a Claude model runs on Anthropic's side, so a model takes part in producing the results, as a provider and not as a decision inside router0. The composition is one step (augmented LLM with a single provider-side tool): one Messages request whose only instruction is to search for the given query, no loop, no state, no memory; failures go through the normal classifier and failover. The adapter reads only the structured search results, never the model's prose, so an invented URL cannot reach a caller. Because the model may still reword the query or search differently from run to run, Claude is second in the order, not first.
+**Phase 11:** Claude web search is a tool that a Claude model runs on Anthropic's side, so a model takes part in producing the results, as a provider and not as a decision inside router0. The composition is one step (augmented LLM with a single provider-side tool): one Messages request whose only instruction is to search for the given query, no loop, no state, no memory; failures go through the normal classifier and failover. The adapter reads only the structured search results and the verbatim `cited_text` of citations, never the model's text, and does not ask the model to write out results, so an invented URL or date cannot reach a caller. Because the model may still reword the query or search differently from run to run, Claude is second in the order, not first.
 
 ## What router0 Does for AI Callers
 

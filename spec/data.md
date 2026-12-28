@@ -323,7 +323,7 @@ UPDATE request_metadata SET kind = 'chat' WHERE kind = 'search';
 
 The down migration relabels search rows instead of deleting them: the spend counters are rebuilt hourly from this table (credit-tracking.md), so deleting rows would lower this month's key and token spend. They stay recognisable by `canonical_model = 'web-search'`; a later up does not restore their kind.
 
-A search row has `canonical_model = 'web-search'`, `provider` = the serving search provider, `model` = its search mode (`search-basic` for Tavily; the Claude model id in Phase 11), `input_tokens` = `output_tokens` = 0 (Tavily), `stream` = false, `alias` NULL. The query, options, results and result count are not stored. No table or column is added; `org_model_catalog` gets no rows for a search-only provider.
+A search row has `canonical_model = 'web-search'`, `provider` = the serving search provider, `model` = its search mode (`search-basic` for Tavily; the Claude model id in Phase 11), `input_tokens` = `output_tokens` = 0 (Tavily), `stream` = false, `alias` NULL. The query, options, results and result count are not stored; the one exception is the country code in the adapter's own "no name for this country" error message. No table or column is added; `org_model_catalog` gets no rows for a search-only provider.
 
 ### Request log schema (stable, export-ready)
 

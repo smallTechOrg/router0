@@ -115,24 +115,25 @@ Thin adapter over `openai_compat.go` in `internal/providers/meshapi.go`, self-re
 
 `ChatMessage.Parts` holds a user message's ordered `text`/`image_url` parts when it carries an image (text-only messages never set it). OpenAI-compatible adapters (Groq, OpenRouter, Mesh API, NVIDIA, Together, Baseten) send `content` as that parts array via `ChatMessage.MarshalJSON`; Gemini's `googleBuildReq` does the same. Anthropic translates to `image` blocks (table above). No adapter drops an image: an upstream that cannot take one answers 400, which is a `bad_request` attempt (failover proceeds; all rejected → `400 upstream_rejected_request`).
 
-### Phase 10 — Web search (`search.go`, `tavily.go`)
+### Phase 10 — Web search (`search.go`, `tavily.go`, `tavily_countries.go`)
 
 Optional interfaces, like `Embedder` (SMA-160):
 
 ```go
 type SearchRequest struct {   // validated by the handler
-    Query                          string
-    MaxResults                     int
-    Topic, Country                 string // "general" | "news"; "" = no country
-    StartDate, EndDate             string // YYYY-MM-DD or ""
-    IncludeDomains, ExcludeDomains []string
-    IncludeContent                 bool
+    Query                 string
+    MaxResults            int
+    Country               string   // upper-case alpha-2 or ""
+    AfterDate, BeforeDate string   // YYYY-MM-DD or ""
+    Recency               string   // "day" | "week" | "month" | "year" | ""
+    DomainFilter          []string // as sent; a leading "-" excludes
+    IncludeRawContent     bool
 }
 type SearchResult struct {
-    URL, Title    string
-    Snippet       *string    // nil = the provider gives none
-    PublishedDate *time.Time // nil = unknown
-    Content       *string    // only with IncludeContent; nil = unavailable
+    URL, Title string
+    Snippet    *string    // nil = the provider gives none
+    Date       *time.Time // nil = unknown; the handler writes YYYY-MM-DD in UTC
+    RawContent *string    // only with IncludeRawContent; nil = unavailable
 }
 type SearchResponse struct {
     Results []SearchResult
@@ -150,8 +151,10 @@ func ServesModels(name string) bool       // false for SearchOnly providers
 
 Tavily (`tavily`) is a normal registered provider, so key storage, encryption, key testing, budgets and cooldowns work unchanged:
 
-- `Search`: `POST {base}/search` with `query`, `max_results`, `topic`, `search_depth: "basic"`, `include_published_date: true`, `include_usage: true`, `include_raw_content: "markdown"` when content is wanted, and `country`, `start_date`, `end_date`, `include_domains`, `exclude_domains` when set. Depth is always sent and `auto_parameters` never, so a search cannot turn into a 2-credit one. `include_answer` and `max_age_hours` are never sent.
-- Mapping: `results[].content` → snippet, `raw_content` → content, `published_date` → web-search.md › Results.
+- `Search`: `POST {base}/search` with `query`, `max_results`, `search_depth: "basic"`, `include_published_date: true`, `include_usage: true`, `include_raw_content: "markdown"` when `IncludeRawContent` is true, and, when set, `start_date` (`AfterDate`), `end_date` (`BeforeDate`), `time_range` (`Recency`), `country`, `include_domains` and `exclude_domains`. Depth is always sent and `auto_parameters` never, so a search cannot turn into a 2-credit one. `include_answer` and `max_age_hours` are never sent.
+- Country: `tavily_countries.go` maps alpha-2 codes to the country names in Tavily's API reference (`IN` → `india`). A code without a name there is a `bad_request` `ProviderError` whose message names the code, without a network call. Tavily's `congo` is mapped from `CG` only; Assumed, because Tavily does not say which Congo it means.
+- Domains: `DomainFilter` entries with a leading `-` go to `exclude_domains` without the `-`, the others to `include_domains`. Tavily takes at most 150 exclusions; more is a `bad_request` `ProviderError`, without a network call.
+- Mapping: `results[].content` → `Snippet`, `raw_content` → `RawContent`, `published_date` → `Date` (web-search.md › Results).
 - `ListModels` calls `GET {base}/usage` and returns an empty list; `HealthCheck` does the same; `DefaultModels` is empty; `Complete` and `Stream` return a `bad_request` `ProviderError` (code `chat_not_supported`). Tavily has no catalog rows, so no chat plan contains it.
 - `/usage` is limited to 10 calls per 10 minutes, while catalog refreshes also run on demand (up to once a minute after unknown model names) and every 6 hours. Search-only providers are therefore skipped by those two (model-catalog.md › Discovery).
 - `Classify`: error-classification.md. No image, tool or model-compatibility rule applies.
@@ -168,4 +171,4 @@ Tavily (`tavily`) is a normal registered provider, so key storage, encryption, k
 - [ ] Phase 2 unit (Mesh): request goes to `POST {MESHAPI_BASE_URL}/chat/completions` with `Authorization: Bearer rsk_…` and the vendor-prefixed `model` unchanged; `ListModels` parses a fixture listing containing `mistral/mistral-7b-instruct-v0`; a streamed tool-call fixture yields indexed deltas and a final usage chunk; alias `aifiesta` resolves to `meshapi` in `providers.CanonicalName`.
 - [ ] Phase 2 integration (tool calling, the user's priority): an OpenAI-SDK-style agent loop (tools → `tool_calls` → `tool` message → final answer; parallel calls; two rounds; non-stream and stream) through router0 to the mock Groq, OpenRouter, Anthropic, Gemini, and Mesh servers gives the same final OpenAI-shaped output on every flavour (`TestPhase2_AgentLoopToolCalling`, `TestPhase2_AgentLoopToolCallingStream`).
 - [ ] Phase 2 smoke (optional, real keys; Gemini is the priority): the same tool-calling conversation, non-stream and stream, succeeds against real Gemini, Anthropic, and Mesh API when `TEST_ANTHROPIC_KEY` / `TEST_GEMINI_KEY` / `TEST_MESHAPI_KEY` are set.
-- [ ] Phase 10 unit (Tavily, `testdata/tavily/`): the exact upstream body for a minimal and a full request; dates in all three formats and an unparseable one (`null`); missing `usage`; an empty result list; a non-JSON answer is `transient` / `invalid_response`; `ListModels` calls `/usage` once and returns no models; `Complete` and `Stream` fail without a network call.
+- [ ] Phase 10 unit (Tavily, `testdata/tavily/`): the exact upstream body for a minimal and a full request (Tavily's field names, a mixed domain filter split in two, `IN` sent as `india`) and for `Recency` (`time_range`); every name in the country map is in Tavily's list; a country code without a name and 151 exclusions are each a `bad_request` without a network call; dates in all three formats and an unparseable one (`null`); missing `usage`; an empty result list; a non-JSON answer is `transient` / `invalid_response`; `ListModels` calls `/usage` once and returns no models; `Complete` and `Stream` fail without a network call.

@@ -44,4 +44,4 @@ Balance polling (OpenRouter), per-key monthly USD budgets, priority/key UI polis
 
 ## Phases 10 and 11 Expansion
 
-Web search: owner adds a Tavily key → a service calls `POST /v1/search` → results come back in one shape, logged, priced and counted against budgets like any request (Phase 10). Claude web search on the org's Anthropic key takes over when Tavily cannot serve (Phase 11).
+Web search: owner adds a Tavily key → a service calls `POST /v1/search` → results come back in the common search API format, logged, priced and counted against budgets like any request (Phase 10). Claude web search on the org's Anthropic key takes over when Tavily cannot serve (Phase 11).

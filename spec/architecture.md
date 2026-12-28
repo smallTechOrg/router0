@@ -146,7 +146,7 @@ router0/
 │   │   ├── anthropic.go anthropic_translate.go anthropic_stream.go   # (P2) native Messages API
 │   │   ├── meshapi.go                 # (P2) Mesh API by Fiesta Labs (api.meshapi.ai/v1), OpenAI-compatible, Bearer rsk_… keys, vendor-prefixed model ids; registry.go aliases aifiesta/mesh
 │   │   ├── openrouter_balance.go      # (P3) /key + /credits polling client
-│   │   ├── search.go tavily.go        # (P10) Searcher interface; Tavily adapter. (P11) anthropic_search.go
+│   │   ├── search.go tavily.go tavily_countries.go # (P10) Searcher interface; Tavily adapter and its country names. (P11) anthropic_search.go
 │   │   └── nvidia.go together.go baseten.go discovery.go model_metadata.go   # existing, not priorities
 │   ├── handlers/
 │   │   ├── inference.go               # POST /v1/chat/completions (rewritten on routing.Executor)
