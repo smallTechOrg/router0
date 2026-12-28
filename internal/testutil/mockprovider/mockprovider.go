@@ -18,7 +18,7 @@
 // "mock-" inside the bearer / x-api-key, so Mesh keys such as rsk_mock-429-15-a
 // work. Flavours: Groq, OpenRouter, MeshAPI and Gemini speak the OpenAI chat
 // wire (Gemini with Google quirks, see gemini.go); Anthropic speaks the native
-// Messages API (anthropic.go). Scripted tool-calling conversations live in
+// Messages API (anthropic.go); Tavily is web search only (tavily.go). Scripted tool-calling conversations live in
 // scenarios.go.
 //
 // Any other key is answered like mock-401. Every error body contains the
@@ -53,15 +53,16 @@ const (
 	MeshAPI    Flavour = "meshapi"
 	Gemini     Flavour = "gemini"
 	Anthropic  Flavour = "anthropic"
+	Tavily     Flavour = "tavily" // web search only, see tavily.go
 )
 
 // Call is one request the mock received.
 type Call struct {
 	Key    string
-	Path   string // "/chat/completions", "/embeddings" or "/models"
+	Path   string // "/chat/completions", "/embeddings", "/models", "/search" or "/usage"
 	Model  string // requested model (chat only)
 	Stream bool
-	Body   []byte // raw request body (chat only)
+	Body   []byte // raw request body (chat and search only)
 }
 
 // Options configures a Server.
@@ -81,6 +82,8 @@ func DefaultModels(f Flavour) []string {
 	case MeshAPI:
 		return []string{"mistral/mistral-7b-instruct-v0", "meta-llama/llama-3.3-70b-instruct", "anthropic/claude-sonnet-5.5", "openai/dall-e-3",
 			"openai/text-embedding-3-small", "mistral/mistral-embed"}
+	case Tavily:
+		return nil
 	case Anthropic:
 		return []string{"claude-sonnet-5-5", "claude-haiku-4-5", "claude-opus-4-5"}
 	case Gemini:
@@ -139,10 +142,10 @@ func New(o Options) *Server {
 func (s *Server) URL() string { return s.srv.URL }
 
 // BaseURL is the value for GROQ_BASE_URL / OPENROUTER_BASE_URL /
-// ANTHROPIC_BASE_URL / MESHAPI_BASE_URL (".../v1"); for Gemini use URL()
-// (GOOGLE_BASE_URL has no /v1 suffix).
+// ANTHROPIC_BASE_URL / MESHAPI_BASE_URL (".../v1"); for Gemini and Tavily it is
+// URL() (GOOGLE_BASE_URL and TAVILY_BASE_URL have no /v1 suffix).
 func (s *Server) BaseURL() string {
-	if s.flavour == Gemini {
+	if s.flavour == Gemini || s.flavour == Tavily {
 		return s.srv.URL
 	}
 	return s.srv.URL + "/v1"
@@ -222,8 +225,12 @@ func (m *Mock) record(c Call) {
 
 // Handler serves /<anything>/chat/completions (and /<anything>/messages for the
 // Anthropic flavour), /<anything>/models, Gemini's /v1beta/models, and /_models
-// (POST a JSON array of ids to replace the model list, for manual testing).
+// (POST a JSON array of ids to replace the model list, for manual testing). The
+// Tavily flavour serves only /search and /usage.
 func (m *Mock) Handler() http.Handler {
+	if m.flavour == Tavily {
+		return m.tavilyHandler()
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {

@@ -1,0 +1,13 @@
+{
+  "query": "Bengaluru \"metro\" <line>",
+  "max_results": 5,
+  "search_depth": "basic",
+  "include_published_date": true,
+  "include_usage": true,
+  "include_raw_content": "markdown",
+  "country": "india",
+  "start_date": "2026-12-01",
+  "end_date": "2026-12-28",
+  "include_domains": ["thehindu.com"],
+  "exclude_domains": ["example.com", "example.org"]
+}
