@@ -185,7 +185,6 @@ func Build(d Deps) *App {
 	// pinger) hit https://api.router0.smalltech.in/ and should get a real
 	// health check rather than a 404.
 	r.Get("/", healthz(pool))
-	r.Get("/metrics", promhttp.Handler().ServeHTTP)
 
 	// Auth (humans): the only sign-in is Google via Zer0; these keep router0's own session.
 	r.Post("/auth/logout", authHandler.Logout)
@@ -279,6 +278,8 @@ func Build(d Deps) *App {
 	r.Group(func(r chi.Router) {
 		r.Use(jwt)
 		r.Use(auth.AdminOnly)
+		// Spend and traffic per provider across every org, so not public.
+		r.Get("/metrics", promhttp.Handler().ServeHTTP)
 		r.Get("/admin/users", adminHandler.ListUsers)
 		r.Get("/admin/orgs", adminHandler.ListOrgs)
 		r.Post("/admin/provider-keys", adminHandler.SetProviderKey)

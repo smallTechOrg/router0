@@ -85,6 +85,7 @@ func TestPhase1_OrgRoles(t *testing.T) {
 
 	// non-admin cannot use /admin; admin sees the org with counts (dashboard shape)
 	assertStatus(t, owner.api("GET", "/admin/orgs", nil), 403)
+	assertStatus(t, owner.api("GET", "/metrics", nil), 403)
 	ao := e.do("GET", "/admin/orgs", e.admin, nil, nil)
 	assertStatus(t, ao, 200)
 	found := false
@@ -864,7 +865,8 @@ func TestPhase1_MetricsRenamed(t *testing.T) {
 		t.Fatalf("healthz: %s", h)
 	}
 
-	m := e.do("GET", "/metrics", "", nil, nil)
+	assertStatus(t, e.do("GET", "/metrics", "", nil, nil), 401)
+	m := e.do("GET", "/metrics", e.admin, nil, nil)
 	assertStatus(t, m, 200)
 	body := string(m.body)
 	for _, name := range []string{"router0_requests_total", "router0_request_duration_seconds", "router0_attempts_total", "router0_key_state_marks_total"} {

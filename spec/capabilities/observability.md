@@ -60,6 +60,6 @@ One `info` line `request_completed` per request (fields in architecture.md › L
 
 - [ ] After a failover request (Groq key A 429 → key B ok), `GET /api/requests` returns it within 3 s with `attempt_count: 2`, `key_label: "groq-b"`, and `trail[0].class: "rate_limit"`.
 - [ ] A request with message content `SENTINEL-PROMPT-7f3a` → `SELECT` over every text column of `request_metadata` and `request_attempts` for that request finds no match.
-- [ ] `GET /metrics` contains `router0_requests_total` and no `zer0_` metric names.
+- [ ] `GET /metrics` answers 401 without a sign-in and 403 for anyone but a platform admin; for one it contains `router0_requests_total` and no `zer0_` metric names.
 - [ ] Org A cannot see org B's requests (`GET /api/requests/{B's id}` → 404).
 - [ ] A 404 `model_not_found` request is logged with `provider='none'`, `error_code='model_not_found'`, `attempt_count: 0`.
