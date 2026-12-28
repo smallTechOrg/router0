@@ -1,6 +1,6 @@
 # Capability: Error Classification & Key State
 
-Phase 1 (generic rules, Groq, OpenRouter, Postgres key states, final error precedence). Phase 2 adds Anthropic, Gemini, and Mesh API rules. Phase 3 adds `budget_exhausted` and balance-poll states (credit-tracking.md).
+Phase 1 (generic rules, Groq, OpenRouter, Postgres key states, final error precedence). Phase 2 adds Anthropic, Gemini, and Mesh API rules. Phase 3 adds `budget_exhausted` and balance-poll states (credit-tracking.md). Phase 10 adds Tavily rules.
 
 ## What It Does
 
@@ -86,6 +86,13 @@ First available, clamped to [1 s, 3600 s]:
 | Gemini (P2) | body is a JSON array `[{"error":…}]` (OpenAI-compat endpoint quirk) | unwrap the first element, then apply the rules |
 | Mesh API (P2) | Assumed: generic rules only (OpenAI-style bodies `{"error":{"message","type","code"}}`; 401/403 → `auth`, 402 → `insufficient_credits`, 404 → `model_unavailable`, 429 → `rate_limit` using `Retry-After`, 5xx → `transient`) | — |
 | Mesh API (P2) | Assumed: an upstream-vendor failure surfaced by Mesh as 502/503/504 is `transient`; a body whose `error.code`/`error.type` is one of the generic credit codes (rule 2 above) is `insufficient_credits` whatever the status | — |
+| Tavily (P10) | 432 (key or plan limit exceeded), 433 (pay-as-you-go limit exceeded) | `insufficient_credits` |
+| Tavily (P10) | 429 | `rate_limit` (`Retry-After`, integer seconds) |
+| Tavily (P10) | 401 | `auth` |
+| Tavily (P10) | 400, 422 | `bad_request` |
+| Tavily (P10) | 404, 434 (flex-tier capacity), 5xx | `transient` (404 is not a missing model here) |
+
+Tavily's error body is `{"detail":{"error":"…"}}`, or on 422 `{"detail":[{"loc":["body","query"],"msg":"…","type":"…","input":…}]}`. The generic parser reads neither, and generic rule 9 would call 432/433 `transient`, so Tavily has its own `Classifier`: `Message` = `detail.error`, or the first item's `loc` (without `body`, dot-joined) + `: ` + `msg`; `input` is never read, because it echoes the caller's value. Tavily sends no structured code, so `Code` is `tavily_<status>` for 432, 433 and 434, the first item's `type` for 422, else empty. The adapter then replaces the query text in `Message` (web-search.md › Privacy). Any other status follows the generic rules.
 
 Assumed: the OpenRouter 403-moderation, Groq 498/413, Gemini billing, and Mesh API behaviours come from public docs as understood at spec time; each rule has a fixture-based unit test, so a wrong rule is a one-line fix. Mesh API rules are `Assumed:` generic until its error shapes are verified against real responses (app.meshapi.ai); the Phase 2 slice 2D adds a fixture for each assumed shape, and the optional `TestSmokeMeshAPI` with a deliberately invalid key `rsk_invalid_router0_smoke` records the real 401 body for review.
 
@@ -108,6 +115,8 @@ Each considered candidate gets an effective class. Attempted candidates use thei
 
 Why 429 beats 402: when some keys are throttled and others are out of credits, waiting `Retry-After` seconds and retrying will succeed without human action, so it is the most actionable signal for an automated caller. 402 tells the caller that retrying will not help until someone tops up. 404 is only returned when nothing could serve the model, because a 404 caused by a stale catalog must not hide a real throttle.
 
+For `POST /v1/search` (Phase 10) rows 1 and 4 cannot occur: an empty plan is answered by the handler with `404 search_not_configured`, and `model_unavailable` is recorded as `transient` (web-search.md › Routing).
+
 Every error body includes `error.router0.attempts` (provider, key label, outcome, class, retry_after_s), so callers and humans can see why.
 
 ## Success Criteria
@@ -120,4 +129,5 @@ Every error body includes `error.router0.attempts` (provider, key label, outcome
 - [ ] Integration: one key 429 (`Retry-After: 20`), the other 402 → 429 with `Retry-After` 20 (±1).
 - [ ] Integration: unknown model → 404 `model_not_found` with `param: "model"`, and no provider calls.
 - [ ] Integration: the OpenAI Python/Node SDK error mapping holds: the status codes and `error.code` values in responses equal the table above (asserted on raw HTTP in Go).
+- [ ] (Phase 10) Unit: a Tavily 422 body whose `input` holds the query gives a `Message` with `loc` and `msg` only; a 400 whose `detail.error` repeats the query comes back with `[query]` in its place.
 - [ ] No `request_attempts.error_message` value is longer than 500 chars; the mock's sentinel body text `SENTINEL-BODY` appears only in `error_message` (the provider's message), never in another column or table, and no prompt/response text is stored.

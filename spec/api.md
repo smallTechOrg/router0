@@ -23,7 +23,7 @@ Request headers:
 | Header | Required | Meaning |
 |--------|----------|---------|
 | `Authorization: Bearer r0-sk-…` | yes | Service token |
-| `X-Router0-Providers: groq,openrouter` | no | Restricts AND orders providers for this request, overriding org priority. Case-insensitive; whitespace ignored; Provider aliases are accepted: `gemini` → `google`, and (Assumed) `aifiesta` / `mesh` → `meshapi` (Mesh API by Fiesta Labs, "AI Fiesta Agent Mesh"). Canonical provider ids are `groq`, `openrouter`, `anthropic`, `google`, `meshapi`, `nvidia`, `together`, `baseten`. Unknown provider name → `400 invalid_provider_override`. Providers listed but without keys in the org are ignored. |
+| `X-Router0-Providers: groq,openrouter` | no | Restricts AND orders providers for this request, overriding org priority. Case-insensitive; whitespace ignored; Provider aliases are accepted: `gemini` → `google`, and (Assumed) `aifiesta` / `mesh` → `meshapi` (Mesh API by Fiesta Labs, "AI Fiesta Agent Mesh"). Canonical provider ids are `groq`, `openrouter`, `anthropic`, `google`, `meshapi`, `nvidia`, `together`, `baseten`, and (Phase 10, search only) `tavily`. Unknown provider name → `400 invalid_provider_override`. Providers listed but without keys in the org are ignored. |
 
 Body: standard OpenAI chat completion request. Fields forwarded: `model` (required, canonical or any provider-specific name), `messages`, `max_tokens`, `temperature`, `top_p`, `stop`, `stream`, `stream_options`, `tools`, `tool_choice`, `response_format`, `seed`, `user`. Unknown fields are ignored. Message `content` may be a string or an array of content parts. A text-only array is flattened to a string (parts joined with `\n`), so text requests reach providers exactly as before. **(Phase 6) Image input:** a `user` message may mix `{"type":"text","text":…}` and `{"type":"image_url","image_url":{"url":…,"detail"?:…}}` parts, where `url` is a base64 data URL (`data:image/<type>;base64,<data>`) or an `http(s)://` URL. The parts are kept in the caller's order and translated per provider (capabilities/provider-adapters.md › Phase 6). Rejected before routing with `400`: an image part in a non-`user` message, or any part type other than `text`/`image_url` (`unsupported_content`); a missing or malformed image URL (`invalid_image`). Audio, file and other part types remain out of scope.
 
@@ -145,6 +145,47 @@ Other fields are ignored. Validation failures are `400 invalid_request_error` wi
 
 **Logging and cost.** One request-log row with `kind = 'embedding'`, `input_tokens` = `usage.prompt_tokens`, `output_tokens` = 0 and the cost estimate (provider-reported cost, else the catalog's input price, else the built-in table, else `unknown`), like chat.
 
+### `POST /v1/search` — Phase 10
+
+Web search. Not an OpenAI endpoint: the request and response are router0's own and name no provider. Same service-token auth, `X-Router0-Providers` override, token budgets (`402 token_budget_exceeded`), key order, cooldowns, failover, error classes and precedence, request log and `X-Router0-*` response headers as embeddings (`X-Router0-Canonical-Model` is always `web-search`; `X-Router0-Model` is the provider's search mode, `search-basic` for Tavily). There is no `model` field, no alias and no streaming. Rules: capabilities/web-search.md.
+
+Body:
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `query` | yes | Non-empty string (whitespace only is empty). |
+| `max_results` | no | Integer 1–20, default 10. Fewer may come back. |
+| `topic` | no | `general` (default) or `news`. |
+| `country` | no | English country name, e.g. `india` (case-insensitive). Ranks results from that country higher; does not exclude others. Only with `topic: "general"`: together with `news` it is a 400. |
+| `start_date`, `end_date` | no | `YYYY-MM-DD`, by publish date. `end_date` may not be before `start_date`. Results without a detectable date are **not** removed. |
+| `include_domains` | no | Array of at most 300 non-empty strings: only these domains. |
+| `exclude_domains` | no | Array of at most 150 non-empty strings: never these domains. |
+| `include_content` | no | Boolean, default `false`. `true` adds each page's full text as `content` (much larger responses). |
+
+Other fields are ignored. Validation failures are `400 invalid_request_error` / `invalid_parameter` with `param` = the field (`country` for country with news, `end_date` for a reversed window), `400 invalid_json`, or `413 request_too_large` over 20 MiB; they come before routing and are not logged (as for embeddings).
+
+**Success — 200**
+
+```json
+{"object":"list","results":[
+  {"url":"https://example.com/metro","title":"Metro line opens","snippet":"The new line …",
+   "published_date":"2026-12-28T09:30:00Z","content":"Full page text …"},
+  {"url":"https://example.org/roads","title":"Road works","snippet":"Work starts …",
+   "published_date":null,"content":null}]}
+```
+
+`results` is in the provider's order, most relevant first. No results is a success with an empty array. `published_date` is RFC 3339 (UTC) or `null`; it is the provider's best estimate and can be the last-updated date, so callers must handle `null` and wrong dates. `snippet` is a string, or `null` if the serving provider gives none. `content` is present only when `include_content` is `true`, and is `null` when the page text is unavailable. The serving provider and request id are in the headers only.
+
+**Errors:** as for chat, except that nothing refers to a model:
+
+| HTTP | `type` | `code` | When |
+|------|--------|--------|------|
+| 404 | `invalid_request_error` | `search_not_configured` (`param`: null) | The org has no active key for a search provider ("Web search is not set up for this organization: an org owner/admin can add a Tavily key on the Provider Keys page."), or none among the providers in `X-Router0-Providers` (the message names the header) |
+| 403 | `invalid_request_error` | `model_not_allowed` (`param`: null) | The token has a model allowlist without `web-search` ("This service token may not use web search. An org owner/admin can add \"web-search\" to its allowed models on the Tokens page.") |
+| 402, 429, 400, 503 | as for chat | `insufficient_credits`, `rate_limited`, `upstream_rejected_request`, `all_providers_failed` | Every candidate failed; messages say `'web-search'`. `model_not_found` is never returned |
+
+**Logging and cost.** One request-log row with `kind = 'search'`, `canonical_model = 'web-search'`, zero tokens and an estimated cost of $0.008 per Tavily credit (one per search; data.md › Cost Estimation). The query and the results are never stored or logged.
+
 ### `GET /v1/models` — Phase 1 (SMA-160: embedding models)
 
 Lists the caller org's catalog, one entry per canonical model that router0 can serve and that is available on at least one provider the org has an active key for: **chat** models (`router0.kind = "chat"`) and, since SMA-160, **embedding** models on providers with an embeddings adapter (`router0.kind = "embedding"`). `?kind=chat` or `?kind=embedding` lists one kind (`400 invalid_kind` otherwise). Image, audio/TTS/music/transcription, computer-use/robotics/guard and similar models are never listed (model-catalog.md › Model kinds). A name that is both a chat and an embedding model is listed once, as chat.
@@ -216,7 +257,7 @@ Revokes (sets `revoked_at`, evicts the token from the in-process cache; other in
 
 ### `GET /api/providers`
 
-Registered adapters, for the add-key form: `{"providers":[{"id":"groq","label":"Groq"},{"id":"openrouter","label":"OpenRouter"},{"id":"google","label":"Gemini"},{"id":"meshapi","label":"Mesh API"},…]}`. Labels come from a static map in `handlers/keys.go`. An unknown id falls back to the id itself.
+Registered adapters, for the add-key form: `{"providers":[{"id":"groq","label":"Groq"},{"id":"openrouter","label":"OpenRouter"},{"id":"google","label":"Gemini"},{"id":"meshapi","label":"Mesh API"},…]}`. Labels come from a static map in `handlers/keys.go`. An unknown id falls back to the id itself. Phase 10 adds `{"id":"tavily","label":"Tavily (web search)"}`.
 
 ### `GET /api/keys`
 
@@ -230,13 +271,13 @@ Registered adapters, for the add-key form: `{"providers":[{"id":"groq","label":"
 
 ### `POST /api/keys` (owner/admin)
 
-Body `{"provider":"groq","key":"gsk_…","label":"groq-a"}` (`model_id` still accepted for baseten). Valid providers: every registered adapter (`groq`, `openrouter`, `google`, `nvidia`, `together`, `baseten`; Phase 2 adds `anthropic`, `meshapi`; aliases `gemini`, `aifiesta`, `mesh` are accepted and normalised to `google` / `meshapi` (Assumed)). 201 returns the key record (no secret). Side effects: appended at the end of the provider's key order; provider appended to the org priority if new; catalog discovery for (org, provider) is triggered asynchronously. 409 duplicate label; 422 missing fields / invalid provider.
+Body `{"provider":"groq","key":"gsk_…","label":"groq-a"}` (`model_id` still accepted for baseten). Valid providers: every registered adapter (`groq`, `openrouter`, `google`, `nvidia`, `together`, `baseten`; Phase 2 adds `anthropic`, `meshapi`; Phase 10 adds `tavily`; aliases `gemini`, `aifiesta`, `mesh` are accepted and normalised to `google` / `meshapi` (Assumed)). 201 returns the key record (no secret). Side effects: appended at the end of the provider's key order; provider appended to the org priority if new; catalog discovery for (org, provider) is triggered asynchronously. 409 duplicate label; 422 missing fields / invalid provider.
 
 ### `DELETE /api/keys/{id}` (owner/admin) — 204, sets `status='disabled'`.
 
 ### `POST /api/keys/{id}/test` (owner/admin)
 
-Calls the adapter's `ListModels` with the key (no tokens spent). 200 `{"status":"ok","latency_ms":143,"model_count":21}` or `{"status":"error","class":"auth","message":"…"}`. On `ok`, sets `status='active'` (re-enables a key in `error`) and refreshes the catalog for that provider.
+Calls the adapter's `ListModels` with the key (no tokens spent). 200 `{"status":"ok","latency_ms":143,"model_count":21}` or `{"status":"error","class":"auth","message":"…"}`. On `ok`, sets `status='active'` (re-enables a key in `error`) and refreshes the catalog for that provider. A search-only provider (Tavily, Phase 10) lists no models: `ok` comes with `model_count: 0` and no catalog refresh follows. Tavily allows 10 such checks per 10 minutes; beyond that the test reports class `rate_limit` and the key stays as it was.
 
 ### `PATCH /api/keys/{id}` (owner/admin) — Phase 3
 
@@ -248,9 +289,9 @@ Deletes the key's `provider_key_state` rows (cooldown/credits/budget) and evicts
 
 ### `PATCH /api/tokens/{id}` (owner/admin) — Phase 4
 
-Phase 5 adds `allowed_models`: an array of up to 200 model or alias names (canonicalised and de-duplicated; empty is 422 `invalid_allowed_models`), or `null` for every model. Either field may be sent alone. A request for a model the token may not use is `403` `invalid_request_error` / `model_not_allowed` with `param: "model"`; `/v1/models` lists only allowed models.
+Phase 5 adds `allowed_models`: an array of up to 200 model or alias names (canonicalised and de-duplicated; empty is 422 `invalid_allowed_models`), or `null` for every model. Either field may be sent alone. A request for a model the token may not use is `403` `invalid_request_error` / `model_not_allowed` with `param: "model"`; `/v1/models` lists only allowed models. The name `web-search` allows `POST /v1/search` (Phase 10).
 
-Body `{"monthly_budget_usd": 25}` (`null` clears it; 0 pauses the token; otherwise at least 0.0001). Live tokens of the caller's org only (404 otherwise). 200 with the token as listed by `GET /api/tokens` (never the secret). `GET /api/tokens` entries gain `monthly_budget_usd` and `month_spend_usd` (estimated, current UTC month). Over budget, `/v1/chat/completions` answers `402` with `error.type = "insufficient_credits"`, `error.code = "token_budget_exceeded"` and no attempts, before any provider is called.
+Body `{"monthly_budget_usd": 25}` (`null` clears it; 0 pauses the token; otherwise at least 0.0001). Live tokens of the caller's org only (404 otherwise). 200 with the token as listed by `GET /api/tokens` (never the secret). `GET /api/tokens` entries gain `monthly_budget_usd` and `month_spend_usd` (estimated, current UTC month). Over budget, `/v1/chat/completions` (and `/v1/embeddings`, `/v1/search`) answers `402` with `error.type = "insufficient_credits"`, `error.code = "token_budget_exceeded"` and no attempts, before any provider is called.
 
 ### `POST /api/keys/poll-balances` (owner/admin) — Phase 3
 
@@ -327,7 +368,7 @@ Errors: `400 invalid_body`; `409 alias_conflict`; `422` with code `invalid_alias
 
 ### `GET /api/catalog/providers` — SMA-129
 
-The alias editor's pickers: every provider with an active key in the org, with its chat models and (SMA-160) its embedding models when router0 can call the provider for embeddings (one per kind and canonical model; `kind` = `chat` | `embedding`, chat first) and their capability flags (`true`, `false`, `null` = unknown), plus the strategies and capabilities an alias can use.
+The alias editor's pickers: every provider with an active key in the org (except search-only ones, Phase 10), with its chat models and (SMA-160) its embedding models when router0 can call the provider for embeddings (one per kind and canonical model; `kind` = `chat` | `embedding`, chat first) and their capability flags (`true`, `false`, `null` = unknown), plus the strategies and capabilities an alias can use.
 
 ```json
 {"providers":[{"provider":"meshapi","models":[
@@ -345,9 +386,9 @@ The alias editor's pickers: every provider with an active key in the org, with i
 
 ### `GET /api/requests`
 
-Query: `limit` (default 50, max 200), `before` (RFC3339 cursor on `created_at`), `status` (`success|error`), `kind` (`chat|embedding`, SMA-160), `model` (canonical), `alias` (SMA-129), `token_id`.
+Query: `limit` (default 50, max 200), `before` (RFC3339 cursor on `created_at`), `status` (`success|error`), `kind` (`chat|embedding|search`, SMA-160, search: Phase 10), `model` (canonical), `alias` (SMA-129), `token_id`.
 
-Each request has `kind`: `chat` (`/v1/chat/completions`) or `embedding` (`/v1/embeddings`).
+Each request has `kind`: `chat` (`/v1/chat/completions`), `embedding` (`/v1/embeddings`) or `search` (`/v1/search`).
 
 Each request has `alias` (the requested alias, `null` for a plain model) and `alias_step` (the step that served it, `null` if none); each trail entry of an alias request has `alias_step`.
 
@@ -375,7 +416,7 @@ Each `costs` row also has `unpriced_requests` (requests with tokens but no known
 
 ## Analytics — SMA-159 (any org member; read only)
 
-Same queries as the MCP usage, reliability and latency tools (`internal/analytics`). Window: `range` = `24h` | `7d` (default) | `30d`, or `from` (+ optional `to`; RFC 3339 or `YYYY-MM-DD`, a date-only `to` includes that day; max 92 days). Filters: `token_id`, `model` (canonical), `provider` (serving provider; the attempt's provider for attempt lists), `alias`, `kind` (`chat` | `embedding`, SMA-160). Buckets are UTC hours for spans up to 48 h, else days. Cost counts successful requests; `unpriced_requests` counts requests with tokens but no price (missing, not $0). 400 `invalid_parameter` for a bad window or filter.
+Same queries as the MCP usage, reliability and latency tools (`internal/analytics`). Window: `range` = `24h` | `7d` (default) | `30d`, or `from` (+ optional `to`; RFC 3339 or `YYYY-MM-DD`, a date-only `to` includes that day; max 92 days). Filters: `token_id`, `model` (canonical), `provider` (serving provider; the attempt's provider for attempt lists), `alias`, `kind` (`chat` | `embedding` | `search`, SMA-160, search: Phase 10). Buckets are UTC hours for spans up to 48 h, else days. Cost counts successful requests; `unpriced_requests` counts requests with tokens but no price (missing, not $0). 400 `invalid_parameter` for a bad window or filter.
 
 A **stats** object: `key` (group rows), `requests`, `errors`, `error_rate`, `input_tokens`, `output_tokens`, `estimated_cost_usd`, `unpriced_requests`, `failover_requests` (`attempt_count > 1`), `recovered_by_failover`, `latency_ms` {`p50`, `p95`} (successful requests), `ttft_ms` {`p50`, `p95`} (successful streamed requests), `streamed_requests`.
 
@@ -434,7 +475,7 @@ Every read tool has `annotations.readOnlyHint: true` and an `inputSchema`; resul
 
 **Time window** (`get_usage`, `get_usage_timeseries`, `get_reliability`, `get_latency`): either `period` (`today`, `yesterday`, `7d`, `30d`, `this_month`, `last_month`; `today`/`yesterday` are UTC days) or a custom range `from` + optional `to` (UTC; `YYYY-MM-DD` or RFC 3339). Not both. A date-only `to` includes that whole day, an RFC 3339 `to` is exclusive, the default and upper bound is now. `from` must be in the past and before `to`; the range is at most 92 days. Results echo the resolved `from`/`to` and `period` (`custom` for a range).
 
-**Filters** (`get_usage`, `get_usage_timeseries`, `get_reliability`, `get_latency`): `token?` (service-token name: the exact name, or every token named `<token>-…`, so `sales0` matches `sales0-2026-12`; the result lists `matched_tokens`), `model?` (exact canonical model), `provider?` (`mesh`/`aifiesta` normalise to `meshapi`, `gemini` to `google`; for `get_reliability`'s attempt lists it filters the attempt's provider), `alias?`, `kind?` (`chat` | `embedding`: chat completions or embeddings requests, SMA-160); each at most 200 characters; echoed in `filters`. The usage, reliability and latency tools run the dashboard Analytics page's queries (`internal/analytics`), and their `url` is `/dashboard/analytics`. Usage rows and totals carry `unpriced_requests` (requests with tokens but no known price; their cost is missing, not zero), and cost counts successful requests.
+**Filters** (`get_usage`, `get_usage_timeseries`, `get_reliability`, `get_latency`): `token?` (service-token name: the exact name, or every token named `<token>-…`, so `sales0` matches `sales0-2026-12`; the result lists `matched_tokens`), `model?` (exact canonical model), `provider?` (`mesh`/`aifiesta` normalise to `meshapi`, `gemini` to `google`; for `get_reliability`'s attempt lists it filters the attempt's provider), `alias?`, `kind?` (`chat` | `embedding` | `search`: chat completions, embeddings or web search requests, SMA-160, search: Phase 10); each at most 200 characters; echoed in `filters`. The usage, reliability and latency tools run the dashboard Analytics page's queries (`internal/analytics`), and their `url` is `/dashboard/analytics`. Usage rows and totals carry `unpriced_requests` (requests with tokens but no known price; their cost is missing, not zero), and cost counts successful requests.
 
 | Tool | Arguments | Result | `url` page |
 |---|---|---|---|

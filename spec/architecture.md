@@ -22,7 +22,7 @@ Backend service (OpenAI SDK)            Browser (org member)
        │
        ▼
   Provider HTTP APIs: Groq, OpenRouter (Phase 1); Anthropic, Gemini, Mesh API (Phase 2);
-  NVIDIA, Together, Baseten (existing adapters, not priorities)
+  NVIDIA, Together, Baseten (existing adapters, not priorities); Tavily (Phase 10, web search only)
 ```
 
 The Go service and the dashboard share no in-process state. The dashboard calls the Go service's `/auth/*`, `/api/*`, and `/admin/*` routes through Next.js rewrites.
@@ -71,6 +71,8 @@ The Go service and the dashboard share no in-process state. The dashboard calls 
    - INSERT request_attempts per candidate (success / error / skipped + class)
    - Prometheus counters; one slog line
 ```
+
+`POST /v1/search` (Phase 10) follows the same path without step 3: the plan is built from the org's search-provider keys in a fixed order (routing-engine.md › Search plans).
 
 ## Stack
 
@@ -144,6 +146,7 @@ router0/
 │   │   ├── anthropic.go anthropic_translate.go anthropic_stream.go   # (P2) native Messages API
 │   │   ├── meshapi.go                 # (P2) Mesh API by Fiesta Labs (api.meshapi.ai/v1), OpenAI-compatible, Bearer rsk_… keys, vendor-prefixed model ids; registry.go aliases aifiesta/mesh
 │   │   ├── openrouter_balance.go      # (P3) /key + /credits polling client
+│   │   ├── search.go tavily.go        # (P10) Searcher interface; Tavily adapter. (P11) anthropic_search.go
 │   │   └── nvidia.go together.go baseten.go discovery.go model_metadata.go   # existing, not priorities
 │   ├── handlers/
 │   │   ├── inference.go               # POST /v1/chat/completions (rewritten on routing.Executor)
@@ -153,6 +156,7 @@ router0/
 │   │   ├── keys.go                    # /api/keys (org-scoped, state, position)
 │   │   ├── pool.go                    # /api/requests, /api/requests/{id}, /api/costs (org-scoped); /api/pool removed
 │   │   ├── auth.go admin.go helpers.go
+│   │   ├── search.go                  # (P10) POST /v1/search
 │   │   └── aliases.go                 # (P2)
 │   ├── balance/                       # (P3) poller goroutine
 │   ├── metadata/recorder.go           # request + attempt records (org, token, key label, trail)
@@ -246,7 +250,7 @@ Inference routes (`/v1/*`) use the OpenAI error shape so SDKs parse it, plus a `
     "message": "Human-readable description.",
     "type": "invalid_request_error | authentication_error | insufficient_credits | rate_limit_error | upstream_error",
     "param": "model",
-    "code": "model_not_found | invalid_api_key | insufficient_credits | rate_limited | upstream_rejected_request | all_providers_failed | invalid_provider_override",
+    "code": "model_not_found | invalid_api_key | insufficient_credits | rate_limited | upstream_rejected_request | all_providers_failed | invalid_provider_override | search_not_configured",
     "router0": { "request_id": "r0-…", "attempts": [ { "provider": "groq", "key": "groq-a", "outcome": "error", "class": "rate_limit" } ] }
   }
 }
@@ -278,12 +282,13 @@ Dashboard/admin routes (`/api/*`, `/auth/*`, `/admin/*`) keep the existing shape
 | `ROUTER0_KEYSTATE_CACHE_MS` | `2000` | In-process key-state read cache TTL |
 | `ANTHROPIC_BASE_URL` (P2) | `https://api.anthropic.com/v1` | |
 | `MESHAPI_BASE_URL` (P2) | `https://api.meshapi.ai/v1` | Mesh API (AI Fiesta); also listed in `.env.example` (commented, pointing at the `:9905` mock) |
+| `TAVILY_BASE_URL` (P10) | `https://api.tavily.com` | Tavily web search; mock on `:9906` (no `/v1` suffix) |
 
 Existing `GROQ_BASE_URL`, `OPENROUTER_BASE_URL`, `GOOGLE_BASE_URL`, etc. remain and are read at call time, which is how tests point adapters at `httptest` servers. Every adapter call (including `ListModels`) must use its base URL; the hard-coded `https://openrouter.ai/api/v1/models` in `openrouter.go` is a Phase 1 fix.
 
 ### Logging
 
-Structured `slog` key-values only. Base field `service: "router0"`. One `request_completed` line per inference request with `request_id, org_id, token_id, canonical_model, provider, provider_model_id, key_label, attempts, status, error_code, latency_ms, input_tokens, output_tokens`. Never log: provider keys, router0 tokens (not even prefixes beyond 12 chars), prompts, responses, raw provider error bodies.
+Structured `slog` key-values only. Base field `service: "router0"`. One `request_completed` line per inference request with `request_id, org_id, token_id, canonical_model, provider, provider_model_id, key_label, attempts, status, error_code, latency_ms, input_tokens, output_tokens`. Never log: provider keys, router0 tokens (not even prefixes beyond 12 chars), prompts, responses, search queries or results, raw provider error bodies.
 
 ### Sensitive values
 
@@ -297,7 +302,7 @@ Structured `slog` key-values only. Base field `service: "router0"`. One `request
 - Unit tests `*_test.go` beside the code, no network except `httptest`, table-driven, no mocking framework.
 - Integration tests in `internal/integration/`, build tag `integration`, need only the local Postgres database `router0_test` (`DATABASE_URL`); providers are `internal/testutil/mockprovider` servers selected by `*_BASE_URL` env vars set with `t.Setenv`.
 - Unit tests that need Postgres (e.g. `keystate`) use `DATABASE_URL` when set and `t.Skip` otherwise; the gate always sets it.
-- Real-provider smoke tests use build tags `integration smoke` and `t.Skip` per provider when its `TEST_*_KEY` env var is empty.
+- Real-provider smoke tests use build tags `integration smoke` and `t.Skip` per provider when its `TEST_*_KEY` env var is empty (`TAVILY_API_KEY` for the Phase 10 search smoke).
 - Integration tests create a fresh org per test (unique email) and never truncate shared tables. Each test builds its own `server.New` instance, so in-memory caches are per test.
 - The metadata recorder is async: tests poll `GET /api/requests` for up to 3 s.
 

@@ -73,6 +73,7 @@ Assumed: the exact Anthropic ids and every Mesh API id other than `mistral/mistr
 ### Discovery
 
 - Triggers (Phase 1): key added (async); `POST /api/keys/{id}/test` ok; `POST /api/catalog/refresh`; periodic job every `ROUTER0_CATALOG_REFRESH_HOURS` (6) for every (org, provider) with an active key; server startup for (org, provider) pairs never refreshed.
+- Search-only providers (Phase 10: Tavily; `providers.ServesModels` is false) have no models. The periodic and startup passes, the on-demand refresh and the refresh after a key test skip them, because their key check is limited to 10 calls per 10 minutes. The refresh on key add still runs, so a wrong key is marked `error` at once, as does an explicit `POST /api/catalog/refresh`; both record `model_count: 0`.
 - Key choice: the provider's active keys in `position` order. The first key whose listing succeeds is used.
 - Kind (P2, `catalog.ClassifyKind(provider, id, methods)` in `internal/catalog/kind.go`): see **Model kinds** below. Phase 1 behaviour (ids containing `embed` → `embedding`; Groq `whisper*`, `distil-whisper*`, `*tts*`, `*guard*` skipped; everything else `chat`) is replaced in Phase 2 by storing every listed model with its kind instead of skipping any.
 - OpenRouter: the current filter that keeps only `:free` models is removed; all listed models are stored. Assumed: paid models are wanted; whether a key can afford them shows up at request time as 402.
@@ -116,7 +117,7 @@ Migration `000027` turns every existing alias into `strategy=ordered` with one s
 
 ### Model kinds (P2)
 
-Providers list non-chat models next to chat models. Observed live: Gemini's listing returned image, TTS, and music models, which polluted `/v1/models`. Every discovered model is stored with a `kind`; only `kind='chat'` rows are resolvable and listed in `/v1/models`. The other kinds are kept so the Catalog page can show them (kind filter) and so a request for one gives a clear `404 model_not_found` rather than an upstream error. Router0 serves no non-chat endpoint in any phase.
+Providers list non-chat models next to chat models. Observed live: Gemini's listing returned image, TTS, and music models, which polluted `/v1/models`. Every discovered model is stored with a `kind`; only `kind='chat'` rows are resolvable and listed in `/v1/models`. The other kinds are kept so the Catalog page can show them (kind filter) and so a request for one gives a clear `404 model_not_found` rather than an upstream error. Of the non-chat kinds, router0 serves only `embedding` (`POST /v1/embeddings`, SMA-160). Web search (Phase 10) is not a model kind: `search` is a request kind in the log (data.md › Web search) and never appears in the catalog.
 
 `ClassifyKind` is deterministic. Input: provider, the raw id lowercased (after stripping `models/` and any `vendor/` prefix), and, for Gemini's native listing, `supportedGenerationMethods`. Rules in order, first match wins:
 

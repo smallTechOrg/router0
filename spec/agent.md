@@ -49,6 +49,18 @@ router0 does not interpret message content; nothing in routing depends on it. Co
 
 Asking "why did billing-worker fail last night?" in natural language is a nice-to-have. The request log's filters plus the per-request failover trail answer it directly. Not in Phases 1–3.
 
+### 8. Web search (`POST /v1/search`) — No AI needed in router0
+
+**Considered:**
+- Rewriting or expanding the caller's query with a model. Rejected: the caller knows its intent, and a changed query could not be explained from the request log, which does not store queries.
+- Choosing the provider per query with a model. Rejected for the reasons in decision 1: the order is fixed, Tavily then Anthropic.
+- Filtering, re-ranking, de-duplicating or summarising results with a model. Rejected: filtering belongs to the caller by design (the #local backend knows what counts as city news), and it would add cost and delay to every search. Tavily's own generated answer (`include_answer`) stays off for the same reason.
+- Guessing a missing publish date with a model. Rejected: `null` is honest; a guessed date is not.
+
+**Phase 10:** a plain HTTP call and a field mapping. No model is involved in router0.
+
+**Phase 11:** Claude web search is a tool that a Claude model runs on Anthropic's side, so a model takes part in producing the results, as a provider and not as a decision inside router0. The composition is one step (augmented LLM with a single provider-side tool): one Messages request whose only instruction is to search for the given query, no loop, no state, no memory; failures go through the normal classifier and failover. The adapter reads only the structured search results, never the model's prose, so an invented URL cannot reach a caller. Because the model may still reword the query or search differently from run to run, Claude is second in the order, not first.
+
 ## What router0 Does for AI Callers
 
 These are requirements, written as success criteria in the capability files:
@@ -64,4 +76,4 @@ These are requirements, written as success criteria in the capability files:
 
 ## Conclusion
 
-router0 contains **no LLM, vector-similarity, or learned-policy component** in any phase. Every routing decision is deterministic: canonical name → org catalog → fixed provider priority (or header override) → key order → skip keys in cooldown → fail over on any error → fixed error precedence. This matches the user's explicit choice of fixed priority, keeps billing predictable, keeps the hot path sub-millisecond apart from I/O, and makes every outcome reproducible from the request log trail. The AI-native investment is in fidelity for AI callers: wire compatibility, tool-calling translation, streaming behaviour, and actionable error codes.
+router0 contains **no LLM, vector-similarity, or learned-policy component** in any phase. Every routing decision is deterministic: canonical name → org catalog → fixed provider priority (or header override) → key order → skip keys in cooldown → fail over on any error → fixed error precedence. This matches the user's explicit choice of fixed priority, keeps billing predictable, keeps the hot path sub-millisecond apart from I/O, and makes every outcome reproducible from the request log trail. The AI-native investment is in fidelity for AI callers: wire compatibility, tool-calling translation, streaming behaviour, and actionable error codes. Web search does not change this: Phase 10 involves no model, and in Phase 11 the model is on the provider's side (decision 8).

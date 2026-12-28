@@ -44,6 +44,7 @@ An org owner:
 - Not an evaluation, fine-tuning, or model-hosting tool.
 - Not a conversation history store: callers own their message history; every request is stateless.
 - Embeddings (Phase 9, SMA-160): `POST /v1/embeddings`, OpenAI-compatible, on providers with an embeddings adapter (Mesh API; Claude has no embeddings API). `/v1/models` lists chat and embedding models, each with its kind.
+- Web search (Phase 10): `POST /v1/search` returns results from the org's search provider (Tavily, then Claude web search in Phase 11) in one provider-neutral shape. router0 does not filter, rank, cache or store results, and does not fetch pages itself.
 
 ## Scale Target
 
