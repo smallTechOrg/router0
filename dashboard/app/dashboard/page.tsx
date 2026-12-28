@@ -21,11 +21,18 @@ const embedSnippetFor = (base: string) => `curl ${base}/embeddings \\
   -H "Content-Type: application/json" \\
   -d '{"model":"mistralai/mistral-embed","input":["first text","second text"]}'`;
 
+// Web search: router0's own request shape; needs a key of a search provider (Tavily).
+const searchSnippetFor = (base: string) => `curl ${base}/search \\
+  -H "Authorization: Bearer r0-sk-..." \\
+  -H "Content-Type: application/json" \\
+  -d '{"query":"Bengaluru metro","topic":"news","max_results":5}'`;
+
 export default function OverviewPage() {
   const { token, me, meError } = useAuth();
   const apiBase = useApiBase();
   const snippet = snippetFor(apiBase);
   const embedSnippet = embedSnippetFor(apiBase);
+  const searchSnippet = searchSnippetFor(apiBase);
   const tokens = useLoader((t) => listTokens(t), token);
   const keys = useLoader((t) => listKeys(t), token);
   const stats = useLoader((t) => getAnalytics(t, { range: '7d', group_by: 'token' }), token);
@@ -86,6 +93,13 @@ export default function OverviewPage() {
           OpenAI-compatible: <code>input</code> is a string or an array; optional <code>dimensions</code> and <code>encoding_format</code> (float or base64).
           Embedding models are listed by <code>GET /v1/models</code> with <code>router0.kind</code> &quot;embedding&quot;; embedding aliases are set up on the{' '}
           <Link className="text-indigo-400 hover:text-indigo-300" href="/dashboard/aliases">Aliases</Link> page.
+        </p>
+      </Card>
+      <Card title="Quick start: web search" actions={<CopyButton text={searchSnippet} />}>
+        <pre className="overflow-x-auto px-5 py-4 text-xs text-neutral-300"><code>{searchSnippet}</code></pre>
+        <p className="px-5 pb-4 text-xs text-neutral-500">
+          Needs a Tavily key: add one on the{' '}
+          <Link className="text-indigo-400 hover:text-indigo-300" href="/dashboard/keys">Provider Keys</Link> page.
         </p>
       </Card>
     </div>

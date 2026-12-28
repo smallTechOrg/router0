@@ -1,7 +1,8 @@
 'use client';
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import { useAuth, useLoader } from '@/lib/hooks';
-import { ApiError, errorMessage, listRequests, listTokens, type RequestLog } from '@/lib/api';
+import { ApiError, errorMessage, listRequests, listTokens, REQUEST_KIND_LABELS, type RequestKind, type RequestLog } from '@/lib/api';
+import { KindBadge } from '@/components/analytics';
 import FailoverTrail from '@/components/FailoverTrail';
 import { usd } from '@/components/SpendBar';
 import { btnGhost, Card, EmptyState, ErrorBanner, fmtTime, inputCls, Loading, PageHeader, tdCls, thCls } from '@/components/ui';
@@ -17,7 +18,7 @@ export default function RequestsPage() {
   const [status, setStatus] = useState<'' | 'success' | 'error'>('');
   const [model, setModel] = useState('');
   const [alias, setAlias] = useState('');
-  const [kind, setKind] = useState<'' | 'chat' | 'embedding'>('');
+  const [kind, setKind] = useState<'' | RequestKind>('');
   const [tokenId, setTokenId] = useState('');
   const [auto, setAuto] = useState(false);
 
@@ -93,10 +94,9 @@ export default function RequestsPage() {
           </div>
           <div>
             <label htmlFor="f-kind" className="mb-1 block text-xs text-neutral-400">Kind</label>
-            <select id="f-kind" className={inputCls} value={kind} onChange={(e) => setKind(e.target.value as '' | 'chat' | 'embedding')}>
+            <select id="f-kind" className={inputCls} value={kind} onChange={(e) => setKind(e.target.value as '' | RequestKind)}>
               <option value="">All</option>
-              <option value="chat">Chat</option>
-              <option value="embedding">Embeddings</option>
+              {Object.entries(REQUEST_KIND_LABELS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
             </select>
           </div>
           <div>
@@ -140,7 +140,7 @@ export default function RequestsPage() {
                       <td className={tdCls}>{r.token_name || '—'}</td>
                       <td className={`${tdCls} font-mono text-xs`}>
                         {r.canonical_model || '—'}
-                        {r.kind === 'embedding' && <span className="ml-1.5 rounded bg-sky-900/60 px-1.5 py-0.5 font-sans text-sky-200">embeddings</span>}
+                        <KindBadge kind={r.kind} className="ml-1.5" />
                       </td>
                       <td className={`${tdCls} whitespace-nowrap font-mono text-xs`}>
                         {r.alias ? (

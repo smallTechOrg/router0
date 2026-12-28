@@ -1,7 +1,8 @@
 'use client';
 import Link from 'next/link';
 import clsx from 'clsx';
-import type { AnalyticsErrorCause, AnalyticsFailure, AnalyticsFinalError, AnalyticsQuery, AnalyticsStats, RequestLog } from '@/lib/api';
+import type { AnalyticsErrorCause, AnalyticsFailure, AnalyticsFinalError, AnalyticsQuery, AnalyticsStats, RequestKind, RequestLog } from '@/lib/api';
+import { REQUEST_KIND_LABELS } from '@/lib/api';
 import FailoverTrail from '@/components/FailoverTrail';
 import { Swatch, OTHER } from '@/components/charts';
 import { errorAction } from '@/lib/errorActions';
@@ -34,7 +35,7 @@ export interface FilterState {
   model: string;
   provider: string;
   alias: string;
-  kind: '' | 'chat' | 'embedding';
+  kind: '' | RequestKind;
 }
 
 export const emptyFilter: FilterState = { range: '7d', from: '', to: '', token_id: '', model: '', provider: '', alias: '', kind: '' };
@@ -100,7 +101,7 @@ export function FilterBar({
       {sel('f-model', 'Model', value.model, keep(options?.models, value.model).map((m) => ({ value: m, label: m })), 'model')}
       {sel('f-provider', 'Provider', value.provider, keep(options?.providers, value.provider).map((m) => ({ value: m, label: m })), 'provider')}
       {sel('f-alias', 'Alias', value.alias, keep(options?.aliases, value.alias).map((m) => ({ value: m, label: m })), 'alias')}
-      {sel('f-kind', 'Request kind', value.kind, [{ value: 'chat', label: 'Chat' }, { value: 'embedding', label: 'Embeddings' }], 'kind')}
+      {sel('f-kind', 'Request kind', value.kind, Object.entries(REQUEST_KIND_LABELS).map(([value, label]) => ({ value, label })), 'kind')}
       {filtered && (
         <button type="button" className="pb-2.5 text-xs text-neutral-400 underline hover:text-white"
           onClick={() => onChange({ ...value, token_id: hideToken ? value.token_id : '', model: '', provider: '', alias: '', kind: '' })}>
@@ -236,6 +237,12 @@ export function FinalErrors({ rows }: { rows: AnalyticsFinalError[] }) {
   );
 }
 
+/** Marks a request that is not a chat: "embeddings" or "web search". */
+export function KindBadge({ kind, className }: { kind?: RequestKind; className?: string }) {
+  if (!kind || kind === 'chat') return null;
+  return <span className={clsx('whitespace-nowrap rounded bg-sky-900/60 px-1.5 py-0.5 font-sans text-sky-200', className)}>{REQUEST_KIND_LABELS[kind].toLowerCase()}</span>;
+}
+
 /** Compact request list with each request's failover trail. */
 export function RequestList({ rows, empty }: { rows: RequestLog[]; empty: string }) {
   if (rows.length === 0) return <p className="px-5 py-6 text-sm text-neutral-500">{empty}</p>;
@@ -247,7 +254,7 @@ export function RequestList({ rows, empty }: { rows: RequestLog[]; empty: string
             <span>{fmtTime(r.created_at)}</span>
             <span className="text-neutral-200">{r.token_name ?? '—'}</span>
             <span className="font-mono text-neutral-200">{r.canonical_model ?? '—'}</span>
-            {r.kind === 'embedding' && <span className="rounded bg-sky-900/60 px-1.5 py-0.5 text-sky-200">embeddings</span>}
+            <KindBadge kind={r.kind} />
             {r.alias && <span className="font-mono">alias {r.alias}{r.alias_step != null ? ` · step ${r.alias_step}` : ''}</span>}
             <span className={r.status === 'success' ? 'text-emerald-400' : 'text-red-400'}>
               {r.http_status ?? '—'}{r.error_code ? ` ${r.error_code}` : ''}

@@ -145,7 +145,7 @@ function Overview({ data, group, setGroup, loading, filter }: {
         <Card title="By alias">
           <BreakdownTable rows={data.breakdown.alias} total={t.estimated_cost_usd} label="Alias" />
         </Card>
-        <Card title="By request kind (chat or embeddings)">
+        <Card title="By request kind (chat, embeddings or web search)">
           <BreakdownTable rows={data.breakdown.kind ?? []} total={t.estimated_cost_usd} label="Kind" />
         </Card>
       </div>

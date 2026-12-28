@@ -11,7 +11,7 @@ import BudgetEditor from '@/components/BudgetEditor';
 import { btnDanger, btnGhost, btnPrimary, Card, EmptyState, ErrorBanner, fmtTime, inputCls, Loading, Notice, PageHeader } from '@/components/ui';
 
 const KEY_HINTS: Record<string, string> = {
-  groq: 'gsk_…', anthropic: 'sk-ant-…', meshapi: 'rsk_…', openrouter: 'sk-or-…',
+  groq: 'gsk_…', anthropic: 'sk-ant-…', meshapi: 'rsk_…', openrouter: 'sk-or-…', tavily: 'tvly-…',
 };
 
 export default function KeysPage() {
@@ -91,7 +91,9 @@ export default function KeysPage() {
         ...(effectiveProvider === 'baseten' && modelId ? { model_id: modelId } : {}),
       });
       setSecret(''); setLabel(''); setModelId('');
-      setNotice(`Key "${label}" added. Model discovery runs in the background.`);
+      setNotice(effectiveProvider === 'tavily'
+        ? `Key "${label}" accepted. Click Test to check it with Tavily.`
+        : `Key "${label}" added. Model discovery runs in the background.`);
       await reloadAll();
     } catch (err) {
       setError(errorMessage(err));
@@ -131,7 +133,7 @@ export default function KeysPage() {
     setTesting(k.id); setError('');
     try {
       const r = await testKey(token, k.id);
-      if (r.status === 'ok') setNotice(`"${k.label}" OK: ${r.model_count ?? 0} models, ${r.latency_ms ?? 0} ms.`);
+      if (r.status === 'ok') setNotice(`"${k.label}" OK: ${k.provider === 'tavily' ? 'key accepted' : `${r.model_count ?? 0} models`}, ${r.latency_ms ?? 0} ms.`);
       else setError(`Test of "${k.label}" failed (${r.class ?? 'error'}): ${r.message ?? 'unknown error'}`);
       await reloadAll();
     } catch (err) {
