@@ -223,11 +223,12 @@ export default function KeysPage() {
             </div>
             <div>
               <label htmlFor="k-label" className="mb-1.5 block text-sm font-medium text-neutral-300">Label</label>
-              <input id="k-label" className={inputCls} value={label} onChange={(e) => setLabel(e.target.value)} placeholder="groq-a" required />
+              <input id="k-label" autoComplete="off" className={inputCls} value={label} onChange={(e) => setLabel(e.target.value)} placeholder="groq-a" required />
             </div>
             <div>
               <label htmlFor="k-secret" className="mb-1.5 block text-sm font-medium text-neutral-300">API key</label>
-              <input id="k-secret" type="password" autoComplete="off" className={inputCls} value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={KEY_HINTS[effectiveProvider] || ''} required />
+              {/* Not "off": Chrome ignores that here and fills in the saved login. */}
+              <input id="k-secret" type="password" autoComplete="new-password" className={inputCls} value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={KEY_HINTS[effectiveProvider] || ''} required />
             </div>
             {effectiveProvider === 'baseten' && (
               <div>
