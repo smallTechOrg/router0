@@ -27,13 +27,13 @@ Use `127.0.0.1`, not `localhost` (IPv6 `::1` is refused). Set `GO111MODULE=on` f
 ### Try it without real provider keys
 
 ```bash
-# terminal 1: mock providers (Groq :9901, OpenRouter :9902, Anthropic :9903, Gemini :9904, Mesh API :9905)
+# terminal 1: mock providers (Groq :9901, OpenRouter :9902, Anthropic :9903, Gemini :9904, Mesh API :9905, Tavily :9906)
 make mock
 
 # terminal 2: the gateway, pointed at the mocks (migrations run on start)
 source .env && GROQ_BASE_URL=http://127.0.0.1:9901/v1 OPENROUTER_BASE_URL=http://127.0.0.1:9902/v1 \
   ANTHROPIC_BASE_URL=http://127.0.0.1:9903/v1 GOOGLE_BASE_URL=http://127.0.0.1:9904 \
-  MESHAPI_BASE_URL=http://127.0.0.1:9905/v1 make dev
+  MESHAPI_BASE_URL=http://127.0.0.1:9905/v1 TAVILY_BASE_URL=http://127.0.0.1:9906 make dev
 
 # terminal 3: the dashboard
 cd dashboard && pnpm install && pnpm dev     # http://localhost:3000
@@ -143,7 +143,17 @@ curl -s $ROUTER/v1/embeddings -H "Authorization: Bearer $T" -H 'Content-Type: ap
 c.embeddings.create(model="mistralai/mistral-embed", input=["a", "b", "c"]).data[2].embedding
 ```
 
-An **embedding alias** declares only the `embedding` capability and its steps are embedding models (dashboard Aliases page: type "Embeddings"): `{"alias":"vectors","capabilities":["embedding"],"steps":[{"provider":"meshapi","model":"mistral-embed"}]}`. A chat request to an embedding alias, or an embeddings request to a chat alias, gets `400 capability_not_supported`; a chat model at `/v1/embeddings` (or an embedding model at chat) gets `404 model_not_found` saying which endpoint serves it. Analytics, the Requests page and the MCP usage tools filter and group by request kind (`kind=chat|embedding`, `group_by=kind`). Mock: the Mesh mock serves `/v1/embeddings` (`openai/text-embedding-3-small`, `mistral/mistral-embed`; any model id containing `fail-` answers 503).
+An **embedding alias** declares only the `embedding` capability and its steps are embedding models (dashboard Aliases page: type "Embeddings"): `{"alias":"vectors","capabilities":["embedding"],"steps":[{"provider":"meshapi","model":"mistral-embed"}]}`. A chat request to an embedding alias, or an embeddings request to a chat alias, gets `400 capability_not_supported`; a chat model at `/v1/embeddings` (or an embedding model at chat) gets `404 model_not_found` saying which endpoint serves it. Analytics, the Requests page and the MCP usage tools filter and group by request kind (`kind=chat|embedding|search`, `group_by=kind`). Mock: the Mesh mock serves `/v1/embeddings` (`openai/text-embedding-3-small`, `mistral/mistral-embed`; any model id containing `fail-` answers 503).
+
+**Web search.** `POST /v1/search` returns web results in the common search API format (Perplexity's Search API), whichever provider answers. Add a Tavily key (`tvly-...`, provider id `tavily`) on the Provider Keys page. Service tokens, budgets, failover, `X-Router0-*` headers and the request log (`kind = search`, about $0.008 per search) work as for chat; the provider priority list does not apply, and a token with a model allowlist needs `web-search` on it.
+
+```bash
+curl -s $ROUTER/v1/search -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
+  -d '{"query":"Bengaluru metro","search_recency_filter":"week","max_results":5}'
+# {"object":"search","id":"r0-…","results":[{"title":"…","url":"…","snippet":"…","date":"2026-12-28"},…]}
+```
+
+Options: `max_results`, `country` (`IN`), `search_domain_filter` (`["a.com","-b.com"]`; `-` excludes), `search_after_date_filter` and `search_before_date_filter` (`MM/DD/YYYY`), `search_recency_filter` (`day`, `week`, `month`, `year`), and router0's own `include_raw_content` (adds the page text as `raw_content`). Rules: `spec/api.md`. `date` can be `null`. Mock keys: `tvly-mock-ok-a`, `tvly-mock-432-a` (out of credits), `tvly-mock-empty-a` (no results).
 
 **Mock keys** (Phase 2 mocks): Anthropic `mock-ok-anth`, `mock-credits-*` (400 "credit balance is too low" -> router0 402), `mock-529-*` (overloaded -> failover); Mesh keys may carry the prefix, e.g. `rsk_mock-429-15-a`. Select a scripted tool conversation by adding `[scenario:single]`, `[scenario:parallel]` or `[scenario:chain]` to the user message together with a `tools` list. `curl -X POST localhost:9902/_models -d '["acme/new-model-x"]'` changes a mock's model list (on-demand discovery demo).
 
@@ -179,12 +189,13 @@ The request log schema (stable, for export) is in `spec/data.md` › Request log
 
 | HTTP | `error.code` | Meaning |
 |------|--------------|---------|
-| 400 | `invalid_json`, `missing_model`, `unsupported_content`, `invalid_image`, `invalid_provider_override`, `invalid_parameter` (embeddings) | rejected before routing |
+| 400 | `invalid_json`, `missing_model`, `unsupported_content`, `invalid_image`, `invalid_provider_override`, `invalid_parameter` (embeddings, search) | rejected before routing |
 | 400 | `capability_not_supported` | the alias does not declare what the request needs (or is an embedding alias at chat / a chat alias at embeddings) |
 | 413 | `request_too_large` | body over 20 MiB |
 | 400 | `upstream_rejected_request` | every provider rejected the request itself |
 | 401 | `invalid_api_key` | missing, unknown or revoked service token |
 | 404 | `model_not_found` | no provider the org uses offers the model |
+| 404 | `search_not_configured` | the org has no active web search key |
 | 402 | `insufficient_credits` | nothing rate limited, at least one provider out of credits |
 | 429 | `rate_limited` | at least one provider rate limited; `Retry-After` = soonest cooldown end |
 | 503 | `all_providers_failed` | anything else (transient errors, auth failures) |
@@ -199,11 +210,13 @@ make build        # bin/router
 make gate-phase1  # the full Phase 1 gate (see below)
 make gate-phase2  # the full Phase 2 gate: Phase 1 + Anthropic/Gemini/Mesh/tool-calling/catalog tests
 make smoke        # optional real-key smoke tests (TEST_GROQ_KEY, TEST_OPENROUTER_KEY, TEST_ANTHROPIC_KEY, TEST_GEMINI_KEY, TEST_MESHAPI_KEY)
+make gate-phase10 # the full Phase 10 gate: every phase's tests, including web search
+make smoke-search # live Tavily search (needs TAVILY_API_KEY, uses two credits)
 ```
 
 The **Phase 1 gate** (`make gate-phase1`) builds, vets, runs unit tests, runs every `TestPhase1_*` integration test against the real Postgres database `router0_test` with mock providers, checks that go-redis is gone from `go.mod` and no legacy branding is left in the dashboard, and builds the dashboard. It needs only local Postgres.
 
-Integration tests (`internal/integration`) drive `server.New`, the same route table `cmd/router` uses, over HTTP; providers are scripted mock servers from `internal/testutil/mockprovider`, selected through `GROQ_BASE_URL` / `OPENROUTER_BASE_URL` / `ANTHROPIC_BASE_URL` / `GOOGLE_BASE_URL` / `MESHAPI_BASE_URL`. The OpenAI-SDK-style agent loop used by the tool-calling tests is `internal/testutil/agentloop`. Each test creates its own org and never truncates tables.
+Integration tests (`internal/integration`) drive `server.New`, the same route table `cmd/router` uses, over HTTP; providers are scripted mock servers from `internal/testutil/mockprovider`, selected through `GROQ_BASE_URL` / `OPENROUTER_BASE_URL` / `ANTHROPIC_BASE_URL` / `GOOGLE_BASE_URL` / `MESHAPI_BASE_URL` / `TAVILY_BASE_URL`. The OpenAI-SDK-style agent loop used by the tool-calling tests is `internal/testutil/agentloop`. Each test creates its own org and never truncates tables.
 
 ### Troubleshooting
 
@@ -242,7 +255,7 @@ router0 implements the agent side of the Zer0 identity contract (v1). "Sign in w
 
 ```
 cmd/router/          gateway entry point (env, DB, migrations, background jobs)
-cmd/mockprovider/    keyless mock providers for manual testing (:9901 / :9902)
+cmd/mockprovider/    keyless mock providers for manual testing (:9901 to :9906)
 cmd/loadtest/        simple load generator (ROUTER0_TOKEN=r0-sk-...)
 internal/server/     the single route table (used by main and the tests)
 internal/auth/ orgs/ tokens/       JWT, orgs, service tokens

@@ -21,11 +21,11 @@ const embedSnippetFor = (base: string) => `curl ${base}/embeddings \\
   -H "Content-Type: application/json" \\
   -d '{"model":"mistralai/mistral-embed","input":["first text","second text"]}'`;
 
-// Web search: router0's own request shape; needs a key of a search provider (Tavily).
+// Web search: the common search API format; needs a key of a search provider (Tavily).
 const searchSnippetFor = (base: string) => `curl ${base}/search \\
   -H "Authorization: Bearer r0-sk-..." \\
   -H "Content-Type: application/json" \\
-  -d '{"query":"Bengaluru metro","topic":"news","max_results":5}'`;
+  -d '{"query":"Bengaluru metro","search_recency_filter":"week","max_results":5}'`;
 
 export default function OverviewPage() {
   const { token, me, meError } = useAuth();
