@@ -260,7 +260,7 @@ func TestPhase3_LegacyTablesDropped(t *testing.T) {
 // with prefix (metric name plus label set), or -1 when absent.
 func metricValue(t *testing.T, e *env, prefix string) float64 {
 	t.Helper()
-	m := e.do("GET", "/metrics", "", nil, nil)
+	m := e.do("GET", "/metrics", e.admin, nil, nil)
 	assertStatus(t, m, 200)
 	for _, line := range strings.Split(string(m.body), "\n") {
 		if strings.HasPrefix(line, prefix+" ") {

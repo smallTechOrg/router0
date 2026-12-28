@@ -7,8 +7,8 @@ Base URL: `http(s)://<host>:8080`. Three auth schemes:
 | `/v1/*` | `Authorization: Bearer r0-sk-…` (service token; legacy `zer0:sk-…` accepted) | Called by backend services |
 | `/auth/*` | none / refresh cookie | Login, register |
 | `/api/*` | `Authorization: Bearer <JWT>` | Dashboard; scoped to the caller's org (`org_id` claim) |
-| `/admin/*` | JWT with platform `role=admin` | Platform operator |
-| `/healthz`, `/metrics` | none | Run behind a firewall |
+| `/admin/*`, `/metrics` | JWT with platform `role=admin` | Platform operator |
+| `/health`, `/healthz`, `/` | none | Health check |
 
 Org roles on `/api/*`: `owner` and `admin` may write; `member` may only read (GET). Writes by a `member` return `403 forbidden/org_role_required`. Resources of another org return `404` (never `403`).
 
@@ -488,4 +488,4 @@ Org-admin changes, made through the same repositories as the dashboard API (`/ap
 ## Operational
 
 - `GET /health` (also `/healthz` and `/`), public → `{"status":"ok","version":"3f2c1a9","db":"ok"}`; 503 with `"status":"error","db":"error"` when Postgres is unreachable. `version` is the deployed commit (short SHA) from `ROUTER0_VERSION`, set by the deploy; `dev` when unset (smallTech agent standard, SMA-176).
-- `GET /metrics` → Prometheus; metric names in capabilities/observability.md.
+- `GET /metrics` (platform admin JWT; it shows spend and traffic across every org) → Prometheus; metric names in capabilities/observability.md.
