@@ -10,6 +10,7 @@ bin/
 dashboard/node_modules/
 dashboard/.next/
 dashboard/out/
+*.tsbuildinfo
 
 # macOS
 .DS_Store

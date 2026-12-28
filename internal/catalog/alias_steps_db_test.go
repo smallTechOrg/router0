@@ -175,6 +175,32 @@ func TestCheckStepsValidation(t *testing.T) {
 	}
 }
 
+// The name that allows POST /v1/search in a token's allowlist cannot be an
+// alias, in any spelling the allowlist canonicalises to it.
+func TestAliasNameReservedForSearch(t *testing.T) {
+	e := aliasEnv(t)
+	ctx := context.Background()
+	steps := []AliasStep{{"", "claude-haiku-4-5", 1}}
+	for _, name := range []string{"web-search", "Web-Search", " WEB-SEARCH ", "web-search-latest"} {
+		_, create := e.repo.CreateAlias(ctx, e.org, name, "claude-haiku-4-5", "")
+		_, _, upsert := e.repo.UpsertAlias(ctx, e.org, name, "claude-haiku-4-5", "")
+		_, save := e.repo.SaveAlias(ctx, e.org, AliasSpec{Alias: name, Steps: steps}, "", true)
+		_, replace := e.repo.SaveAlias(ctx, e.org, AliasSpec{Alias: name, Steps: steps}, "", false)
+		for op, err := range map[string]error{"create": create, "upsert": upsert, "save": save, "replace": replace} {
+			var ae *AliasError
+			if !errors.As(err, &ae) || ae.Code != "alias_reserved" || !strings.Contains(ae.Message, "reserved for web search") {
+				t.Errorf("%s %q: %v", op, name, err)
+			}
+		}
+	}
+	if list, err := e.repo.ListAliases(ctx, e.org); err != nil || len(list) != 0 {
+		t.Fatalf("list: %+v %v", list, err)
+	}
+	if _, err := e.repo.CreateAlias(ctx, e.org, "web-search-fast", "claude-haiku-4-5", ""); err != nil {
+		t.Fatalf("other name: %v", err)
+	}
+}
+
 func TestSaveAliasCreateReplaceDelete(t *testing.T) {
 	e := aliasEnv(t)
 	ctx := context.Background()

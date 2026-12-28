@@ -411,6 +411,8 @@ func TestPhase10_Allowlist(t *testing.T) {
 	}
 	assertStatus(t, tn.api("PATCH", "/api/tokens/"+tokID, J{"allowed_models": []string{"llama-3.3-70b", "web-search"}}), 200)
 	assertStatus(t, tn.search(tok, J{"query": "q"}, nil), 200)
+	// No alias can take the name that this allowlist entry stands for.
+	assertErr(t, tn.api("POST", "/api/aliases", J{"alias": "Web-Search", "canonical_model": "llama-3.3-70b"}), 422, "invalid_request_error", "alias_reserved")
 }
 
 func TestPhase10_KindFilters(t *testing.T) {

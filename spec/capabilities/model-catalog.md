@@ -73,7 +73,7 @@ Assumed: the exact Anthropic ids and every Mesh API id other than `mistral/mistr
 ### Discovery
 
 - Triggers (Phase 1): key added (async); `POST /api/keys/{id}/test` ok; `POST /api/catalog/refresh`; periodic job every `ROUTER0_CATALOG_REFRESH_HOURS` (6) for every (org, provider) with an active key; server startup for (org, provider) pairs never refreshed.
-- Search-only providers (Phase 10: Tavily; `providers.ServesModels` is false) have no models. The periodic and startup passes, the on-demand refresh and the refresh after a key test skip them, because their key check is limited to 10 calls per 10 minutes. The refresh on key add still runs, so a wrong key is marked `error` at once, as does an explicit `POST /api/catalog/refresh`; both record `model_count: 0`.
+- Search-only providers (Phase 10: Tavily; `providers.ServesModels` is false) have no models. The periodic and startup passes, the on-demand refresh and the refresh after a key test skip them, because their key check is limited to 10 calls per 10 minutes. The refresh on key add still runs, as does an explicit `POST /api/catalog/refresh`; both record `model_count: 0`. They stop at the provider's first working key, so a wrong key is marked `error` at once only when no working key comes before it, and otherwise by the first search that uses it.
 - Key choice: the provider's active keys in `position` order. The first key whose listing succeeds is used.
 - Kind (P2, `catalog.ClassifyKind(provider, id, methods)` in `internal/catalog/kind.go`): see **Model kinds** below. Phase 1 behaviour (ids containing `embed` → `embedding`; Groq `whisper*`, `distil-whisper*`, `*tts*`, `*guard*` skipped; everything else `chat`) is replaced in Phase 2 by storing every listed model with its kind instead of skipping any.
 - OpenRouter: the current filter that keeps only `:free` models is removed; all listed models are stored. Assumed: paid models are wanted; whether a key can afford them shows up at request time as 402.
@@ -107,7 +107,7 @@ An alias is an org-level name, free to choose and shareable across services. It 
 
 Validation (`Repository.CheckSteps`, on create and full replace):
 
-- the name: 1–64 of `a-z0-9._:-`, lowercased, must not equal a chat model's canonical name or provider id in the org catalog (unchanged rule, `422 alias_shadows_model`);
+- the name: 1–64 of `a-z0-9._:-`, lowercased, must not equal a chat model's canonical name or provider id in the org catalog (unchanged rule, `422 alias_shadows_model`), and must not canonicalise to `web-search`, which is reserved for `POST /v1/search` (Phase 10, `422 alias_reserved`);
 - at least one and at most 10 steps; a provider must be a registered adapter (`unknown_provider`) with an active key in the org (`provider_not_configured`); the model (canonicalised; provider-specific ids accepted) must be a chat model that provider offers, or for an any-provider step that some org provider with a key offers (`model_not_offered`, any availability: a row marked unavailable after a failure is accepted with a warning); a step may not name another alias (`invalid_steps`); no exact duplicate (provider, model) (`duplicate_step`); weights ≥ 0 and, for `weighted`, at least one positive (`invalid_weight`);
 - capabilities: a step whose model says **no** for a declared capability on every considered provider is refused (`capability_not_supported`); unknown is accepted with a warning in the response, as is an any-provider step where some providers say no (those are skipped for requests that need the capability).
 

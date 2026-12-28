@@ -357,7 +357,7 @@ Alias object:
 
 `provider: null` = any provider in the org's order. `canonical_model` is the first step's model (kept for older clients).
 
-An alias is a **chat alias** (capabilities from `chat`, `vision`, `tools`, `json`; `chat` is always added) or, since SMA-160, an **embedding alias** (`capabilities: ["embedding"]`, served by `POST /v1/embeddings`). `embedding` cannot be combined with the others (`422 invalid_capabilities`). A chat alias's steps must be chat models and an embedding alias's steps embedding models on a provider router0 can call for embeddings (`422 model_not_offered` naming the kind, e.g. "… (\"llama-3.3-70b\" is not an embedding model; …)"; a pinned provider without an embeddings adapter is `422 capability_not_supported`). An alias name may not equal a chat or an embedding model (`alias_shadows_model`).
+An alias is a **chat alias** (capabilities from `chat`, `vision`, `tools`, `json`; `chat` is always added) or, since SMA-160, an **embedding alias** (`capabilities: ["embedding"]`, served by `POST /v1/embeddings`). `embedding` cannot be combined with the others (`422 invalid_capabilities`). A chat alias's steps must be chat models and an embedding alias's steps embedding models on a provider router0 can call for embeddings (`422 model_not_offered` naming the kind, e.g. "… (\"llama-3.3-70b\" is not an embedding model; …)"; a pinned provider without an embeddings adapter is `422 capability_not_supported`). An alias name may not equal a chat or an embedding model (`alias_shadows_model`), nor `web-search`, which is reserved for `POST /v1/search` (`alias_reserved`, Phase 10).
 
 - `GET /api/aliases` → `{"aliases":[alias…]}` ordered by name.
 - `GET /api/aliases/{alias}` → alias, or 404 `alias_not_found`.
@@ -365,7 +365,7 @@ An alias is a **chat alias** (capabilities from `chat`, `vision`, `tools`, `json
 - `PUT /api/aliases/{alias}` (owner/admin): full replace of description, capabilities, strategy and steps; same body (an `alias` field, if sent, must match the path: aliases cannot be renamed) → 200 alias plus `warnings`; 404 if absent.
 - `DELETE /api/aliases/{alias}` (owner/admin) → 204; 404 if absent.
 
-Errors: `400 invalid_body`; `409 alias_conflict`; `422` with code `invalid_alias`, `alias_shadows_model`, `invalid_description`, `invalid_capabilities`, `invalid_strategy`, `invalid_steps`, `unknown_provider`, `provider_not_configured`, `model_not_offered`, `duplicate_step`, `invalid_weight`, `capability_not_supported` (a step's model is "no" for a declared capability). `warnings` are plain sentences naming the step (`steps[1]: … support for vision is unknown; …`).
+Errors: `400 invalid_body`; `409 alias_conflict`; `422` with code `invalid_alias`, `alias_shadows_model`, `alias_reserved`, `invalid_description`, `invalid_capabilities`, `invalid_strategy`, `invalid_steps`, `unknown_provider`, `provider_not_configured`, `model_not_offered`, `duplicate_step`, `invalid_weight`, `capability_not_supported` (a step's model is "no" for a declared capability). `warnings` are plain sentences naming the step (`steps[1]: … support for vision is unknown; …`).
 
 ### `GET /api/catalog/providers` — SMA-129
 
@@ -525,7 +525,7 @@ Org-admin changes, made through the same repositories as the dashboard API (`/ap
 - `revoke_service_token` evicts the verifier's cache, so the token fails with 401 at once. Revoking a revoked token (by id) is a no-op reported as `already_revoked: true`.
 - `set_monthly_budget` evicts the token's budget cache or the key's state cache, so the new budget applies to the next request. `0` blocks all spend.
 - `set_provider_key_status`: `enable` sets a key in status `error` back to `active` and clears its cooldowns and credits-exhausted mark (as "Reset state" on the dashboard); a key over budget stays blocked. `disable` is the dashboard's Delete: the key leaves routing for good and cannot be enabled again (add it again on the dashboard).
-- `set_model_alias` adds an alias or repoints an existing one (the dashboard's POST `/api/aliases` still refuses an existing alias). Same rules: alias 1–64 of `a-z0-9._:-`, not a catalog model name, target canonicalised and not itself an alias. It writes a single any-provider step (capabilities: chat plus what the target is known to support, or `["embedding"]` when the target is only an embedding model; a repointed alias keeps its description and capabilities unless the target is of the other kind, chat vs embedding, when it takes the new target's). An alias with several steps is refused with "… routes through several steps; change it on the Aliases page …".
+- `set_model_alias` adds an alias or repoints an existing one (the dashboard's POST `/api/aliases` still refuses an existing alias). Same rules: alias 1–64 of `a-z0-9._:-`, not a catalog model name or `web-search`, target canonicalised and not itself an alias. It writes a single any-provider step (capabilities: chat plus what the target is known to support, or `["embedding"]` when the target is only an embedding model; a repointed alias keeps its description and capabilities unless the target is of the other kind, chat vs embedding, when it takes the new target's). An alias with several steps is refused with "… routes through several steps; change it on the Aliases page …".
 
 ## Operational
 

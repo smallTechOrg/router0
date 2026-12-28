@@ -336,7 +336,10 @@ func (w *PGWriter) SetPriority(ctx context.Context, orgID string, providers []st
 
 func (w *PGWriter) SetAlias(ctx context.Context, orgID string, by Actor, alias, model string) (AliasInfo, string, error) {
 	a, prev, err := w.d.Catalog.UpsertAlias(ctx, orgID, alias, model, w.userID(ctx, by))
+	var ae *catalog.AliasError
 	switch {
+	case errors.As(err, &ae):
+		return AliasInfo{}, "", userError("Alias not saved: " + ae.Message + ".")
 	case errors.Is(err, catalog.ErrAliasShadows):
 		return AliasInfo{}, "", userError("'" + alias + "' is already a model name in the catalog; an alias must not hide a real model.")
 	case errors.Is(err, catalog.ErrAliasMultiStep):

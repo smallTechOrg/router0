@@ -395,7 +395,7 @@ TAVILY_API_KEY="$TAVILY_API_KEY" \
 go test -tags 'integration smoke' ./internal/integration/... -run 'TestSmokeTavily' -count=1 -v
 ```
 
-`make smoke-search` runs the same. `TestSmokeTavily` skips with "TAVILY_API_KEY not set: live Tavily search not tested" when the variable is empty; a skip is not a pass. With a key it runs two searches through the gateway (two credits): one with `search_recency_filter: "week"`, and one with `country: "IN"` and `include_raw_content: true`. It asserts at least one result each, `http(s)` URLs, non-empty titles and snippets, a parseable or `null` date, page text on at least one result, and a log row with `kind = search` and cost 0.008. The phase is done when the gate passes and this smoke has passed once with a real key.
+`make smoke-search` runs the same. `TestSmokeTavily` skips with "TAVILY_API_KEY not set: live Tavily search not tested" when the variable is empty; a skip is not a pass. With a key it runs two searches through the gateway (two credits): one with `search_recency_filter: "week"`, and one with `country: "IN"` and `include_raw_content: true`. It asserts at least one result each, `http(s)` URLs, non-empty titles and snippets, a parseable or `null` date and at least one dated result in the `week` search, page text on at least one result, and a log row with `kind = search` and cost 0.008. Afterwards, also on failure, it deletes the key and its log rows from the test database. The phase is done when the gate passes and this smoke has passed once with a real key.
 
 ### How the user tests it
 

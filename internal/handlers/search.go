@@ -24,8 +24,8 @@ import (
 )
 
 const (
-	searchCanonical = "web-search" // canonical name in headers, messages, allowlists and the request log
-	searchKind      = "search"     // request kind; not a catalog kind
+	searchCanonical = catalog.WebSearchName
+	searchKind      = "search" // request kind; not a catalog kind
 
 	searchAttemptTimeout = 30 * time.Second
 	defaultSearchResults = 10

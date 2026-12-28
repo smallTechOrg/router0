@@ -452,6 +452,7 @@ func TestSetModelAlias(t *testing.T) {
 		t.Fatalf("created_by: %v", createdBy)
 	}
 	e.refused(admin, "set_model_alias", map[string]any{"alias": "llama-3.3-70b", "model": "gpt-4o"}, "already a model name")
+	e.refused(admin, "set_model_alias", map[string]any{"alias": "Web-Search", "model": "gpt-4o"}, "reserved for web search")
 	e.refused(admin, "set_model_alias", map[string]any{"alias": "smart", "model": "fast"}, "must not be the alias itself or another alias")
 	e.refused(admin, "set_model_alias", map[string]any{"alias": "bad alias!", "model": "gpt-4o"}, "1-64 characters")
 	e.refused(admin, "set_model_alias", map[string]any{"alias": "x"}, "model is required")

@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -15,8 +16,25 @@ func TestSmokeTavily(t *testing.T) {
 	if key == "" {
 		t.Skip("TAVILY_API_KEY not set: live Tavily search not tested")
 	}
+	// The key must not stay in the database, whose AES key is public. Registered
+	// before the gateway starts, so it runs after the gateway has closed and
+	// flushed its request log, whose rows reference the key.
+	pool := testPool(t)
+	var tn *tenant
+	t.Cleanup(func() {
+		if tn == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		for _, table := range []string{"request_attempts", "request_metadata", "provider_keys"} {
+			if _, err := pool.Exec(ctx, `DELETE FROM `+table+` WHERE org_id = $1`, tn.orgID); err != nil {
+				t.Errorf("the Tavily key may still be in the test database (org %s): delete %s: %v", tn.orgID, table, err)
+			}
+		}
+	})
 	e := newRealEnv(t)
-	tn := e.newTenant("smoke-tavily")
+	tn = e.newTenant("smoke-tavily")
 	tn.addKey("tavily", key, "tavily-real")
 	tok, _ := tn.token("smoke")
 
@@ -47,6 +65,9 @@ func TestSmokeTavily(t *testing.T) {
 			if str(dig(x, "raw_content")) != "" {
 				pages++
 			}
+		}
+		if body["search_recency_filter"] != nil && dated == 0 {
+			t.Errorf("%s: no result has a date", name)
 		}
 		if body["include_raw_content"] == true && pages == 0 {
 			t.Errorf("%s: no result has page text", name)
