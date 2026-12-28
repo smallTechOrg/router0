@@ -63,6 +63,10 @@ A requested name that is an org alias (`org_model_aliases`, model-catalog.md ›
 8. **Execution.** The existing executor runs the plan unchanged (cooldowns, deprioritised transient keys, failover classes, timeouts, client-cancel handling). The attempt limit for an alias plan is `routing.AliasMaxAttempts(ROUTER0_MAX_ATTEMPTS, steps)` = base + 4 per extra step, never above `routing.HardMaxAttempts` (24), so later steps are reached when earlier ones have several failing keys.
 9. **Result.** The response `model` and `X-Router0-Canonical-Model` are the serving step's canonical model (before a winner: the first ordered step's). `X-Router0-Alias` is set on every response for an alias; `X-Router0-Alias-Step` (0-based index in the definition) on success. The request log row gets `alias` and `alias_step`; each attempt row gets its candidate's `alias_step`; the error body's `router0.attempts` entries carry `alias_step` and `model`.
 
+### Search plans (Phase 10)
+
+`POST /v1/search` skips catalog resolution, aliases and the org priority. The handler gives `BuildPlan` one synthetic entry per search provider and the fixed order `tavily`, `anthropic`; the header override, key order, transient deprioritisation and everything below apply unchanged. Rules: web-search.md › Routing.
+
 ### Execution (`routing.Executor.Run`)
 
 - Strictly sequential, in plan order. No parallel hedging. Assumed: hedging is removed because it double-bills keys and contradicts fixed priority.

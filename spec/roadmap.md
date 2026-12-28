@@ -6,7 +6,7 @@ Turn the existing Zer0 Router (Go 1.22 + Next.js 14 + Postgres + Redis) into **r
 
 **Already exists (Scaffold done, commit db85a19):** the Go binary with chi routes, JWT + invite auth, AES-GCM provider keys, six OpenAI-compatible adapters, a pool/scorer router that ignores the requested model, `request_metadata` + `request_attempts`, and a dashboard with login/keys/requests/costs/admin pages. `internal/integration/gateway_test.go` does not compile (`NewAdminHandler` arity) and is replaced in Phase 1.
 
-**Out of scope (all phases):** storing prompt/response content; smart/semantic/learned routing; billing or markup; email delivery (invites stay on-screen); OAuth/SSO; multi-org membership per user; audio/file inputs (image inputs arrive in Phase 6); fine-tuning/hosting; conversation storage; image/TTS/music/transcription endpoints (such models are discovered only so they can be filtered out of `/v1/models`). The embeddings API (`/v1/embeddings`) was out of scope until Phase 9 (SMA-160).
+**Out of scope (all phases):** storing prompt/response content; smart/semantic/learned routing; billing or markup; email delivery (invites stay on-screen); OAuth/SSO; multi-org membership per user; audio/file inputs (image inputs arrive in Phase 6); fine-tuning/hosting; conversation storage; image/TTS/music/transcription endpoints (such models are discovered only so they can be filtered out of `/v1/models`). The embeddings API (`/v1/embeddings`) was out of scope until Phase 9 (SMA-160). Web search arrives in Phase 10; page extraction, crawling, caching of results, a search MCP tool, aliases for search and any filtering of news stay out of scope.
 
 ### Common environment for every gate
 
@@ -324,6 +324,155 @@ Optional smoke: `TestSmokeOpenRouterBalance` (needs `TEST_OPENROUTER_KEY`): the 
 - **Dashboard:** the Aliases editor has a Chat / Embeddings type; Analytics and Requests filter by kind; Overview has an embeddings Quick start.
 - **Tests:** `internal/providers/embeddings_test.go`, `internal/handlers/embeddings_test.go`, `internal/mcp/pgstore_test.go` (`TestPGStoreModelsEmbeddings`), `internal/integration/phase9_test.go` (string/array/token inputs, dimensions, base64, validation, kind mismatches, log row and cost, analytics by kind, embedding alias failover, chat/embedding alias refusals, allowlists).
 
+## Phase 10: Web search with Tavily (SMA-284)
+
+**Goal:** a service calls `POST /v1/search` and gets web results in the common search API format (Perplexity's Search API, also used by LiteLLM's gateway), whichever provider answers, with the same tokens, budgets, failover, request log and cost estimates as chat. First caller: the #local backend (city news in India), which filters the results itself.
+
+Capabilities: web-search (api.md › `POST /v1/search`), provider-adapters (Tavily), error-classification (its rules), credit-tracking (per-credit cost), observability and dashboard (`search` kind).
+
+- **Endpoint:** `internal/handlers/search.go` (validation, fixed provider order, plan from the org's search keys, response). It reuses `loadKeys`, `secretFor`, `failEarly`, `failFinal` and `finish`, and leaves `internal/routing/` unchanged.
+- **Providers:** the optional `providers.Searcher` interface and the Tavily adapter with its own `Classifier`; catalog refreshes skip search-only providers (model-catalog.md › Discovery).
+- **Data:** migration `000031_request_kind_search` (data.md › Web search); analytics, the request log API and the MCP usage tools accept `kind=search`.
+- **Dashboard:** Tavily in the key form, "web search" labels and filters, a search Quick start. Everything is real; there are no stubs.
+
+### Slices (owned paths are disjoint)
+
+| Slice | Owns | Depends on |
+|-------|------|------------|
+| **10A Schema** | `migrations/000031_request_kind_search.{up,down}.sql` (new), `internal/db/migrate_search_test.go` (new) | — |
+| **10B Tavily adapter & price** | `internal/providers/search.go`, `internal/providers/tavily.go`, `internal/providers/tavily_countries.go`, `internal/providers/tavily_test.go`, `internal/providers/testdata/tavily/`, `internal/pricing/search.go`, `internal/pricing/search_test.go` (all new), `internal/providers/adapters_test.go` (its fixed list of registered providers gains `tavily`) | — |
+| **10C Endpoint** | `internal/handlers/search.go`, `internal/handlers/search_test.go` (new), `internal/server/router.go` | 10B contracts |
+| **10D Filters, key test & catalog skip** | `internal/handlers/analytics.go`, `internal/handlers/pool.go`, `internal/handlers/keys.go`, `internal/handlers/requestlog_test.go`, `internal/analytics/analytics.go`, `internal/mcp/tools.go`, `internal/mcp/server_test.go`, `internal/catalog/ondemand.go`, `internal/catalog/scheduler.go`, `internal/catalog/aliases.go`, `internal/catalog/search_only_db_test.go` (new) | 10B contract `providers.ServesModels` |
+| **10E Dashboard** | `dashboard/` | api.md |
+| **10F Mock, wiring & gate** | `internal/testutil/mockprovider/mockprovider.go`, `internal/testutil/mockprovider/tavily.go` (new), `cmd/mockprovider/main.go`, `internal/integration/helpers_test.go`, `internal/integration/phase10_test.go` (new), `internal/integration/smoke_phase10_test.go` (new), `Makefile`, `.env.example`, `README.md` | all |
+
+Order: 10A, 10B and 10E in parallel; 10C and 10D start with them against the 10B contracts and compile once 10B lands; 10F last. The contracts are the Go signatures in provider-adapters.md › Phase 10 plus `pricing.Search(provider string, credits *float64) pricing.Estimate`.
+
+### Key files
+
+- **10A:** the up and down SQL of data.md. The test runs up, inserts a search row, down (the row survives as `chat`, cost unchanged), and up again, on a scratch database as `internal/db/migrate_alias_test.go` does.
+- **10C:** `search.go` holds the constants `web-search` (canonical name), `search` (request kind; not a catalog kind) and the provider order `tavily`, `anthropic`; providers without a `Searcher` are left out, so `anthropic` has no effect until Phase 11.
+- **10D:** the kind checks and their messages in `analytics.go`, `pool.go` and the usage filter of `tools.go`. The `kind` argument of `list_models` stays `chat` | `embedding`: search is not a model. `keys.go` gets the Tavily label and skips the refresh after a test of a search-only provider. `catalog/aliases.go`: `ModelsByProvider` leaves search-only providers out, so the alias editor does not offer them.
+- **10E:** kind types and the label map in `lib/api.ts`, the filter and badges in `components/analytics.tsx` and `app/dashboard/requests/page.tsx`, the kind card title in `app/dashboard/analytics/page.tsx`, the key hint and notices in `app/dashboard/keys/page.tsx`, the help text in `app/dashboard/routing/page.tsx`, the snippet in `app/dashboard/page.tsx`.
+- **10F:** the Tavily mock serves `POST /search` and `GET /usage` with Tavily's real field names and shapes (from its API reference, not router0's names or a friendlier version): HTTP dates, one undated result, `raw_content` only when asked, `usage.credits`, `detail.error` and the 422 `detail` array. Keys: `tvly-mock-ok-*`, `-429-<secs>-*`, `-401-*`, `-500-*`, `-400-*` (echoes the query in its message), plus `-432-*`, `-433-*`, `-422-*` and `-empty-*` (no results), which are new and local to `tavily.go`. `cmd/mockprovider` adds it on `:9906`; `newEnv` starts it and `newRealEnv` clears `TAVILY_BASE_URL`. `Makefile` gains `gate-phase10` and `smoke-search`.
+
+### Integration tests required in `internal/integration/phase10_test.go`
+
+`TestPhase10_Search` (result fields, `id`, `raw_content` on and off, options under Tavily's names, undated and empty results, headers, log row, cost), `TestPhase10_Validation` (including the unsupported fields of the common format and `null` values), `TestPhase10_KeyFailover` (432 key, then a good key; the next request skips the first), `TestPhase10_FinalErrors` (402, 429 with `Retry-After`, 400 from Tavily and for a country Tavily has no name for, 503; no message mentions a missing model), `TestPhase10_AuthErrorDisablesKey`, `TestPhase10_NotConfigured`, `TestPhase10_ProviderOrder` (org priority ignored, header override respected), `TestPhase10_Budgets` (token and key), `TestPhase10_Allowlist`, `TestPhase10_KindFilters` (request log, analytics, `group_by=kind`, nothing unpriced), `TestPhase10_NoContentStored`, `TestPhase10_ChatUnaffected` (`/v1/models` unchanged; unknown chat model makes no `/usage` call; a key test makes exactly one). Each implements the matching criteria in web-search.md.
+
+### Gate (exact command)
+
+```bash
+pg_isready -h 127.0.0.1 -p 5432 && \
+(createdb router0_test 2>/dev/null || true) && \
+export GO111MODULE=on \
+  DATABASE_URL="postgres://$(whoami)@127.0.0.1:5432/router0_test?sslmode=disable" \
+  AES_KEY='000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f' \
+  JWT_SECRET='router0-gate-jwt-secret-0123456789abcdef' \
+  ASDF_NODEJS_VERSION=23.11.0 && \
+go build ./... && \
+go vet ./... && \
+go vet -tags 'integration smoke' ./internal/integration/... && \
+go run ./cmd/migrate && \
+go test ./internal/... -count=1 && \
+go test -tags integration ./internal/integration/... -run 'TestPhase' -count=1 -v && \
+! grep -q 'go-redis' go.mod && \
+! grep -rIqi 'zer0' dashboard/app dashboard/components && \
+(cd dashboard && pnpm install --frozen-lockfile && pnpm exec tsc --noEmit && pnpm run build)
+```
+
+`make gate-phase10` runs the same. It needs no provider key. `-run 'TestPhase'` runs every phase's suite, as CI does, so `.github/workflows/ci.yml` needs no change. The gate passes only if every `TestPhase10_*` above runs (none skipped). `ASDF_NODEJS_VERSION` works around a broken pnpm shim on the development machine (NOTES.md) and has no effect without asdf.
+
+### Live smoke (separate; needs a real key)
+
+```bash
+(createdb router0_test 2>/dev/null || true) && \
+GO111MODULE=on \
+DATABASE_URL="postgres://$(whoami)@127.0.0.1:5432/router0_test?sslmode=disable" \
+AES_KEY='000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f' \
+JWT_SECRET='router0-gate-jwt-secret-0123456789abcdef' \
+TAVILY_API_KEY="$TAVILY_API_KEY" \
+go test -tags 'integration smoke' ./internal/integration/... -run 'TestSmokeTavily' -count=1 -v
+```
+
+`make smoke-search` runs the same. `TestSmokeTavily` skips with "TAVILY_API_KEY not set: live Tavily search not tested" when the variable is empty; a skip is not a pass. With a key it runs two searches through the gateway (two credits): one with `search_recency_filter: "week"`, and one with `country: "IN"` and `include_raw_content: true`. It asserts at least one result each, `http(s)` URLs, non-empty titles and snippets, a parseable or `null` date and at least one dated result in the `week` search, page text on at least one result, and a log row with `kind = search` and cost 0.008. Afterwards, also on failure, it deletes the key and its log rows from the test database. The phase is done when the gate passes and this smoke has passed once with a real key.
+
+### How the user tests it
+
+1. Get a free key at app.tavily.com. In the dashboard open Provider Keys, choose "Tavily (web search)", paste the `tvly-…` key and click Test: it says the key was accepted.
+2. With a service token in `T`: `curl -s -D - localhost:8080/v1/search -H "Authorization: Bearer $T" -H 'Content-Type: application/json' -d '{"query":"Bengaluru metro","search_recency_filter":"week","max_results":5}'` → 200, `X-Router0-Provider: tavily`, up to five results with links and dates (some dates may be `null`).
+3. Replace the body with `{"query":"Bengaluru metro","country":"IN","include_raw_content":true}` → each result also has `raw_content`. Add `"search_recency_filter":"hour"` to that body → 400 naming `search_recency_filter`.
+4. Requests page: both searches show a "web search" badge and about $0.008 each. Analytics: Request kind "Web search" narrows the page to them.
+5. Remove the Tavily key and search again → 404 `search_not_configured` saying what to do.
+
+Without a key: `make mock`, start the gateway with `TAVILY_BASE_URL=http://127.0.0.1:9906`, and use the keys `tvly-mock-ok-a` or `tvly-mock-432-a`.
+
+## Phase 11: Claude web search as the second provider (SMA-284)
+
+**Goal:** when no Tavily key can serve (or `X-Router0-Providers: anthropic` asks for it), the same request is answered by Claude web search. It uses the org's Anthropic API key from Provider Keys, never a signed-in Claude subscription. Callers change nothing.
+
+Capabilities: web-search (second provider, option support), provider-adapters (`Searcher` on the Anthropic adapter), credit-tracking (its cost).
+
+**Open: check against Anthropic's documentation before building, and record the answers in provider-adapters.md:**
+- the current web search tool version, and which Claude models accept it;
+- whether an organisation must switch the tool on;
+- the form of `page_age`, so that it can be parsed into `date` (`null` if it cannot be parsed).
+
+**Known from Anthropic's documentation** (https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool):
+- Web search is a tool inside the Messages API; there is no standalone search endpoint.
+- Results carry `url`, `title`, `page_age` and `encrypted_content`. There is no readable page text, so a request with `include_raw_content: true` leaves Anthropic out (rule below). The only readable excerpt is the `cited_text` of citations, which not every result has.
+- There is no date filter. It takes `allowed_domains` or `blocked_domains`, not both. So a request with a date or recency filter, or with a `search_domain_filter` that mixes included and excluded domains, leaves Anthropic out (rule below).
+- `country` is an alpha-2 code, as in router0's request.
+- The price is $10 per 1,000 searches ($0.01 each) plus tokens.
+- Errors arrive inside a 200 answer. They must be classified as a failure, not returned as an empty list.
+
+**Decided:**
+- Results are built from the structured `web_search_result` blocks: `url`, `title`, and `page_age` → `date`. `snippet` may be filled from the verbatim `cited_text` of citations; a result without a citation has `snippet: null` (the Phase 10 contract already allows it). The model's own text is never read, and the model is not asked to write out results as text, because it could alter or invent dates and links (agent.md › decision 8).
+- One Messages request per search. The model id is configurable by `ROUTER0_ANTHROPIC_SEARCH_MODEL` (new); its default is chosen when building, after one real call.
+- Options are never dropped silently. `country` and `max_results` are best effort (`max_results` is always enforced by cutting the list). A provider that cannot honour a requested date window, recency or domain list is left out of that request's plan. A provider that cannot return page text is left out of the plan when `include_raw_content` is true. If nobody is left, the answer is `400 invalid_parameter` naming the option. The adapter declares this through an optional interface next to `Searcher`.
+- Cost = the tokens at the model's table price plus the search charge, `cost_source = 'table'`; tokens are logged. If a price cannot be confirmed, the request is `unknown` (unpriced), never $0.
+- Cooldowns stay per key, so a search that runs an Anthropic key out of credits also stops chat on that key. That is correct: it is the same account.
+
+### Slices
+
+| Slice | Owns | Depends on |
+|-------|------|------------|
+| **11A Adapter & price** | `internal/providers/search.go`, `internal/providers/anthropic_search.go` (new), `internal/providers/anthropic_search_test.go` (new), `internal/providers/testdata/anthropic/`, `internal/pricing/search.go`, `internal/pricing/search_test.go` | the open points above |
+| **11B Option support** | `internal/handlers/search.go`, `internal/handlers/search_test.go` | 11A contract |
+| **11C Mock, texts & gate** | `internal/testutil/mockprovider/anthropic.go`, `internal/integration/phase11_test.go` (new), `internal/integration/smoke_phase11_test.go` (new), `dashboard/app/dashboard/page.tsx`, `Makefile`, `.env.example`, `README.md` | 11A, 11B |
+
+Integration tests in `internal/integration/phase11_test.go`: `TestPhase11_FailoverToClaude` (Tavily key out of credits → served by Anthropic, same response shape), `TestPhase11_OnlyAnthropicKey`, `TestPhase11_UnsupportedOption`, `TestPhase11_SearchErrorInside200`, `TestPhase11_CostAndTokens`, `TestPhase11_NoContentStored`.
+
+### Gate (exact command)
+
+```bash
+pg_isready -h 127.0.0.1 -p 5432 && \
+(createdb router0_test 2>/dev/null || true) && \
+export GO111MODULE=on \
+  DATABASE_URL="postgres://$(whoami)@127.0.0.1:5432/router0_test?sslmode=disable" \
+  AES_KEY='000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f' \
+  JWT_SECRET='router0-gate-jwt-secret-0123456789abcdef' \
+  ASDF_NODEJS_VERSION=23.11.0 && \
+go build ./... && \
+go vet ./... && \
+go vet -tags 'integration smoke' ./internal/integration/... && \
+go run ./cmd/migrate && \
+go test ./internal/... -count=1 && \
+go test -tags integration ./internal/integration/... -run 'TestPhase' -count=1 -v && \
+! grep -q 'go-redis' go.mod && \
+! grep -rIqi 'zer0' dashboard/app dashboard/components && \
+(cd dashboard && pnpm install --frozen-lockfile && pnpm exec tsc --noEmit && pnpm run build)
+```
+
+`make gate-phase11` runs the same; every `TestPhase11_*` must run and pass.
+
+Live smoke (separate): the Phase 10 smoke command with `TEST_ANTHROPIC_KEY="$TEST_ANTHROPIC_KEY"` in place of `TAVILY_API_KEY` and `-run 'TestSmokeClaudeSearch'`. It skips clearly without the key, and otherwise asserts real results from Anthropic and a priced log row.
+
+### How the user tests it
+
+1. Keep an Anthropic key in Provider Keys and send the Phase 10 curl with the body `{"query":"Bengaluru metro","max_results":5}` (Claude has no recency filter) and `-H 'X-Router0-Providers: anthropic'` → 200 in the same shape, `X-Router0-Provider: anthropic`.
+2. Remove the Tavily key and send the same body without the header → still 200, now from Anthropic. The Requests page shows its tokens and cost.
+
 ---
 
 ## Self-Review
@@ -335,5 +484,6 @@ Optional smoke: `TestSmokeOpenRouterBalance` (needs `TEST_OPENROUTER_KEY`): the 
 - [x] Phase 2 slices are disjoint: 2A migration 20 · 2B `providers/anthropic*` · 2C `providers/google*` · 2D `providers/meshapi*` + `providers/registry.go` · 2E `catalog/ handlers/{catalog,aliases}.go` · 2F `dashboard/` · 2G `server/ cmd/ testutil/ integration/phase2_test.go smoke_phase2_test.go Makefile .env.example README.md`.
 - [x] Phase 3 slices are disjoint: 3A migrations 21–22 · 3B `balance/`, `providers/openrouter_balance*.go` · 3C `keystate/ metadata/` · 3D `keys/ handlers/{keys,priority}.go dashboard/` · 3E wiring only (legacy code already gone in Phase 1). Slices are lettered A–E consecutively and no removed piece (embeddings) is referenced.
 - [x] (Phases 1–8) Embeddings appear only as an out-of-scope item and as the `embedding` catalog kind that is filtered out of `/v1/models`. Phase 9 (SMA-160) adds `/v1/embeddings`.
+- [x] Phase 10 and 11 slices own disjoint paths within each phase; their gates need no provider keys, and the live smokes are separate. What is not yet known about Claude web search is listed as open in Phase 11, not assumed.
 - [x] agent.md is complete: each AI pattern is evaluated with a decision, and the conclusion is deterministic routing with no LLM inside router0.
 - [x] No placeholders remain; every assumption is marked `Assumed:` inline.

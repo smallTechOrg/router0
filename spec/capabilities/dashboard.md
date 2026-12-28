@@ -36,7 +36,7 @@ Replaces the pool-status page. Cards: live tokens, active keys by provider, requ
 curl $ROUTER0_URL/v1/chat/completions -H "Authorization: Bearer r0-sk-…" \
   -H "Content-Type: application/json" -d '{"model":"llama-3.3-70b","messages":[{"role":"user","content":"hi"}]}'
 ```
-(SMA-160) A second copyable snippet shows `POST /v1/embeddings` with an array input (`{"model":"mistralai/mistral-embed","input":["first text","second text"]}`), with a note on `dimensions`, `encoding_format`, `router0.kind` in `/v1/models` and a link to Aliases.
+(SMA-160) A second copyable snippet shows `POST /v1/embeddings` with an array input (`{"model":"mistralai/mistral-embed","input":["first text","second text"]}`), with a note on `dimensions`, `encoding_format`, `router0.kind` in `/v1/models` and a link to Aliases. (Phase 10) A third snippet shows `POST /v1/search` (`{"query":"Bengaluru metro","search_recency_filter":"week","max_results":5}`), with a note that it needs a Tavily key and a link to Provider Keys.
 
 A new user with no tokens sees a "Create your first service token" call-to-action linking to Tokens.
 
@@ -46,15 +46,15 @@ Table: name, prefix (`r0-sk-XXXXXXXXXXXX…`), created by, created, last used, s
 
 ### Provider Keys (`/dashboard/keys`) — Phase 1
 
-Grouped by provider in priority order. Per key: label, hint, status badge (`active` green / `error` red / state badges: `rate limited · 12s` amber, `out of credits` red, `cooling down` grey), last test result, and buttons ▲ ▼ (key order; each click sends `PUT /api/routing/priority` with the new `key_order`), Test, and Remove. The add-key form has a provider select (from the registered providers; labels "Groq", "OpenRouter", "Gemini", "Anthropic", "Mesh API (Fiesta Labs)", …), the key, and a label. The page polls `GET /api/keys` every 10 s so state badges expire visibly.
+Grouped by provider in priority order. Per key: label, hint, status badge (`active` green / `error` red / state badges: `rate limited · 12s` amber, `out of credits` red, `cooling down` grey), last test result, and buttons ▲ ▼ (key order; each click sends `PUT /api/routing/priority` with the new `key_order`), Test, and Remove. The add-key form has a provider select (from the registered providers; labels "Groq", "OpenRouter", "Gemini", "Anthropic", "Mesh API (Fiesta Labs)", …), the key, and a label. The page polls `GET /api/keys` every 10 s so state badges expire visibly. (Phase 10) Tavily appears as "Tavily (web search)" with the placeholder `tvly-…`; its add and test notices say the key was accepted and do not mention models.
 
 ### Routing (`/dashboard/routing`) — Phase 1
 
-An ordered list of providers that have keys, with ▲ ▼ buttons and Save (`PUT /api/routing/priority`). A help box explains the order and the `X-Router0-Providers` header override, with an example. P3: drag-and-drop replaces the arrows (arrows kept for keyboard accessibility).
+An ordered list of providers that have keys, with ▲ ▼ buttons and Save (`PUT /api/routing/priority`). A help box explains the order and the `X-Router0-Providers` header override, with an example. P3: drag-and-drop replaces the arrows (arrows kept for keyboard accessibility). (Phase 10) The help box adds that this order does not apply to web search, which always tries Tavily first.
 
 ### Requests (`/dashboard/requests`) — Phase 1
 
-Table (newest first, 50 per page, "Load older" uses `before`): time, token, canonical model, provider, key label, status (badge with HTTP code and `error_code`), latency, tokens in/out, attempts. Clicking a row expands the failover trail as a horizontal chain: `groq/groq-a ✕ rate_limit 429 (95 ms) → groq/groq-b ✓ (717 ms)`. Skipped candidates show `⤼ skipped: rate_limited 9s`. Filters: status, kind (chat / embeddings, SMA-160), model, alias (SMA-129), token. Embedding requests carry an "embeddings" badge next to the model. An auto-refresh toggle (10 s). (SMA-129) An **Alias** column shows the requested alias and the step that served it (`chain · step 1`); trail entries of an alias request are prefixed with their step (`#0 meshapi/mesh-a ✕ …`).
+Table (newest first, 50 per page, "Load older" uses `before`): time, token, canonical model, provider, key label, status (badge with HTTP code and `error_code`), latency, tokens in/out, attempts. Clicking a row expands the failover trail as a horizontal chain: `groq/groq-a ✕ rate_limit 429 (95 ms) → groq/groq-b ✓ (717 ms)`. Skipped candidates show `⤼ skipped: rate_limited 9s`. Filters: status, kind (chat / embeddings, SMA-160; web search, Phase 10), model, alias (SMA-129), token. Embedding requests carry an "embeddings" badge next to the model, searches a "web search" badge. An auto-refresh toggle (10 s). (SMA-129) An **Alias** column shows the requested alias and the step that served it (`chain · step 1`); trail entries of an alias request are prefixed with their step (`#0 meshapi/mesh-a ✕ …`).
 
 ### Catalog (`/dashboard/catalog`) — Phase 2
 
@@ -73,7 +73,7 @@ Sidebar entry after Catalog. Read-only for members (no New / Edit / Delete contr
 
 Sidebar entry before Costs. Every org member sees it; it only reads (budgets and settings stay owner/admin on their own pages). Data from `GET /api/analytics` (api.md › Analytics).
 
-- **Filter row** above everything: time range buttons 24h · 7d (default) · 30d · Custom (UTC date pickers, `to` inclusive), then Agent (service token), Model, Provider and Alias selects filled with the values seen in the window, a Request kind select (Chat / Embeddings, SMA-160), and Clear filters.
+- **Filter row** above everything: time range buttons 24h · 7d (default) · 30d · Custom (UTC date pickers, `to` inclusive), then Agent (service token), Model, Provider and Alias selects filled with the values seen in the window, a Request kind select (Chat / Embeddings, SMA-160; Web search, Phase 10), and Clear filters.
 - **Headline tiles:** estimated spend in the window (with the unpriced count, amber when > 0), month to date with the month-end projection (method in the tooltip), requests with error rate and failovers, tokens in/out, latency p50/p95, time to first token p50/p95 with the streamed-request count.
 - **Spend and tokens over time:** two stacked bar charts (hourly up to 48 h, else daily) split by Agent · Model · Provider · Alias · Kind (toggle). Charts are plain SVG: categorical colours in a fixed order (validated for the dark surface), the top seven keys by spend keep their colour across both charts, the rest fold into "Other"; a legend for two or more series and a hover tooltip per bar with the breakdown and total.
 - **Error rate over time:** single line with a hover crosshair; the tooltip adds requests, errors and failovers.
@@ -106,3 +106,4 @@ Tailwind, the existing dark neutral palette and `StatusBadge` component. All wri
 - [ ] Manual: a `member` user sees no Create / Revoke / Add / Remove / Save controls.
 - [ ] (SMA-129) Aliases page: create a 3-step ordered alias (Mesh, Anthropic, any), the list shows 3 steps and the summary; switching to weighted shows weight inputs; a member sees the list without controls; Delete asks inline; the Requests page shows the alias and serving step.
 - [ ] (P2) Catalog page: kind filter `image`/`audio` lists the Gemini image/TTS/music mock models and the default `chat` view does not; "Refresh now" updates the per-provider status; it lists `llama-3.3-70b` with both providers; adding alias `fast` shows it in the list and in `/v1/models`.
+- [ ] (Phase 10) Manual: after a search, Requests shows a "web search" badge and an estimated cost of $0.008 (not "unpriced"); the kind filter on Requests and Analytics narrows to searches.

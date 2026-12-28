@@ -1,0 +1,1 @@
+{"detail":[{"type":"string_type","loc":["body","include_domains",0],"msg":"Input should be a valid string","input":"SENTINEL-QUERY-4b1e"},{"type":"missing","loc":["body","other"],"msg":"Field required","input":null}]}

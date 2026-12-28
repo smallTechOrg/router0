@@ -12,6 +12,7 @@
 | 8 | Dashboard | [dashboard.md](./dashboard.md) | 1 / 2 (catalog page) / 3 (polish) / 7 (aliases page) |
 | 9 | Observability (request log, metrics, logs) | [observability.md](./observability.md) | 1 |
 | 10 | Credit Tracking (balance polling, monthly budgets) | [credit-tracking.md](./credit-tracking.md) | 3 |
+| 11 | Web Search (`POST /v1/search`) | [web-search.md](./web-search.md) | 10 (Tavily) / 11 (Claude web search) |
 
 ## Dependency Map
 
@@ -25,6 +26,7 @@ Orgs, Auth & Onboarding
                             │
                             ├──► Observability (request log + trail)
                             └──► Credit Tracking (P3, feeds key state)
+Web Search (P10): Service Tokens + Keys + Routing Engine (executor) + a search adapter; bypasses Model Catalog
 Dashboard: UI over Auth, Tokens, Keys/Priority, Catalog, Request Log
 ```
 
@@ -39,3 +41,7 @@ Anthropic native adapter with full tool-calling translation (user priority; non-
 ## Phase 3 Expansion
 
 Balance polling (OpenRouter), per-key monthly USD budgets, priority/key UI polish (drag-and-drop, reset key state), and deletion of the legacy pool/scorer code.
+
+## Phases 10 and 11 Expansion
+
+Web search: owner adds a Tavily key → a service calls `POST /v1/search` → results come back in the common search API format, logged, priced and counted against budgets like any request (Phase 10). Claude web search on the org's Anthropic key takes over when Tavily cannot serve (Phase 11).

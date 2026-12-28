@@ -2,13 +2,22 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/zer0-router/zer0/internal/auth"
+	"github.com/zer0-router/zer0/internal/keys"
 )
 
 func testPool(t *testing.T) *pgxpool.Pool {
@@ -194,5 +203,141 @@ func TestRequestLog_IsolationFiltersCursorTrail(t *testing.T) {
 	}
 	if other, _ := costsByToken(ctx, db, uuid.NewString()); len(other) != 0 {
 		t.Fatal("unknown org has token costs")
+	}
+}
+
+// orgCall serves one request as a member of org and decodes the JSON answer.
+func orgCall(t *testing.T, h http.HandlerFunc, org, userID, method, path, body string, params ...string) (int, map[string]any) {
+	t.Helper()
+	rc := chi.NewRouteContext()
+	for i := 0; i+1 < len(params); i += 2 {
+		rc.URLParams.Add(params[i], params[i+1])
+	}
+	ctx := context.WithValue(context.Background(), chi.RouteCtxKey, rc)
+	ctx = context.WithValue(ctx, auth.ContextOrgID, org)
+	ctx = context.WithValue(ctx, auth.ContextUserID, userID)
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx))
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("%s %s: %v %s", method, path, err, rec.Body.String())
+	}
+	return rec.Code, out
+}
+
+// kind=search narrows the request log and analytics to web searches; another
+// kind is refused with the list of kinds.
+func TestRequestLogAndAnalytics_KindSearch(t *testing.T) {
+	db := testPool(t)
+	org := seedOrgWithToken(t, db, "local")
+	p := uuid.NewString()[:8]
+	for i, kind := range []string{"chat", "embedding", "search"} {
+		rid := "r0-" + p + "-" + kind
+		seedReq(t, db, org, rid, "m-"+kind, "p-"+kind, "success", time.Duration(i+1)*time.Second, true)
+		if _, err := db.Exec(context.Background(), `UPDATE request_metadata SET kind=$2 WHERE zer0_request_id=$1`, rid, kind); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, overview := NewRequestLogHandler(db).ListRequests, NewAnalyticsHandler(db).Overview
+
+	for _, kind := range []string{"chat", "embedding", "search"} {
+		code, out := orgCall(t, list, org.id, "", "GET", "/api/requests?kind="+kind, "")
+		items, _ := out["requests"].([]any)
+		if code != 200 || len(items) != 1 || items[0].(map[string]any)["kind"] != kind {
+			t.Fatalf("requests kind=%s: %d %v", kind, code, out)
+		}
+		code, out = orgCall(t, overview, org.id, "", "GET", "/api/analytics?kind="+kind, "")
+		if code != 200 || out["totals"].(map[string]any)["requests"].(float64) != 1 {
+			t.Fatalf("analytics kind=%s: %d %v", kind, code, out)
+		}
+	}
+	code, out := orgCall(t, overview, org.id, "", "GET", "/api/analytics?group_by=kind", "")
+	byKind := out["breakdown"].(map[string]any)["kind"].([]any)
+	found := false
+	for _, row := range byKind {
+		found = found || row.(map[string]any)["key"] == "search"
+	}
+	if code != 200 || len(byKind) != 3 || !found {
+		t.Fatalf("group_by=kind: %d %v", code, byKind)
+	}
+
+	for path, h := range map[string]http.HandlerFunc{"/api/requests": list, "/api/analytics": overview} {
+		code, out := orgCall(t, h, org.id, "", "GET", path+"?kind=image", "")
+		msg, _ := out["error"].(map[string]any)["message"].(string)
+		if code != 400 || msg != "kind must be chat, embedding or search" {
+			t.Fatalf("%s bad kind: %d %q", path, code, msg)
+		}
+	}
+}
+
+// refreshRecorder is a Discoverer that reports each refreshed provider.
+type refreshRecorder chan string
+
+func (c refreshRecorder) RefreshProvider(_ context.Context, _, provider string) (int, error) {
+	c <- provider
+	return 0, nil
+}
+
+// A key test makes one ListModels call. A search-only provider's catalog is
+// not refreshed afterwards (its key check is rate limited); adding its key
+// still refreshes, so a wrong key is noticed at once.
+func TestKeys_SearchOnlyProvider(t *testing.T) {
+	db := testPool(t)
+	ctx := context.Background()
+	org := seedOrgWithToken(t, db, "w")
+	var uid string
+	if err := db.QueryRow(ctx, `INSERT INTO users (email) VALUES ($1) RETURNING id`, org.id+"@test.local").Scan(&uid); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.Exec(ctx, `DELETE FROM users WHERE id=$1`, uid) })
+
+	refreshed := make(refreshRecorder, 4)
+	var listed atomic.Int32
+	h := NewKeysHandler(db, KeysDeps{
+		Discoverer: refreshed,
+		ListModels: func(context.Context, string, string) (int, error) { listed.Add(1); return 0, nil },
+	})
+	wantRefresh := func(want string) {
+		t.Helper()
+		select {
+		case p := <-refreshed:
+			if p != want {
+				t.Fatalf("refreshed %s, want %s", p, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no refresh of %s", want)
+		}
+	}
+	ids := map[string]string{}
+	for _, p := range []string{"tavily", "groq"} {
+		code, out := orgCall(t, h.AddKey, org.id, uid, "POST", "/api/keys", `{"provider":"`+p+`","key":"mock-ok-a","label":"a"}`)
+		if code != 201 {
+			t.Fatalf("add %s: %d %v", p, code, out)
+		}
+		ids[p] = out["id"].(string)
+		wantRefresh(p)
+	}
+	if _, err := db.Exec(ctx, `UPDATE provider_keys SET status='error' WHERE id=$1`, ids["tavily"]); err != nil {
+		t.Fatal(err)
+	}
+
+	// tavily first: a refresh it wrongly started would arrive before or next to groq's.
+	for i, p := range []string{"tavily", "groq"} {
+		code, out := orgCall(t, h.TestKey, org.id, uid, "POST", "/api/keys/"+ids[p]+"/test", "", "id", ids[p])
+		if code != 200 || out["status"] != "ok" || out["model_count"].(float64) != 0 || listed.Load() != int32(i+1) {
+			t.Fatalf("test %s: %d %v, %d listings", p, code, out, listed.Load())
+		}
+	}
+	wantRefresh("groq")
+	select {
+	case p := <-refreshed:
+		t.Fatalf("unexpected refresh of %s", p)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if k, err := keys.NewRepository(db).GetByID(ctx, ids["tavily"], org.id); err != nil || k.Status != "active" {
+		t.Fatalf("tested key: %+v %v", k, err)
+	}
+	if l := providerLabel("tavily"); l != "Tavily (web search)" {
+		t.Fatalf("label %q", l)
 	}
 }

@@ -1,0 +1,18 @@
+{
+  "query": "SENTINEL-QUERY-4b1e",
+  "follow_up_questions": null,
+  "answer": null,
+  "images": [],
+  "results": [
+    {"title": "HTTP date", "url": "https://example.com/a", "content": "Snippet A", "score": 0.91, "raw_content": "# Page A", "published_date": "Tue, 11 Mar 2025 17:00:00 GMT"},
+    {"title": "RFC 3339", "url": "https://example.com/b", "content": "Snippet B", "score": 0.80, "raw_content": null, "published_date": "2025-03-11T22:30:00+05:30"},
+    {"title": "Day only", "url": "https://example.com/c", "content": "Snippet C", "score": 0.70, "published_date": "2025-03-11"},
+    {"title": "Unparseable", "url": "https://example.com/d", "content": null, "score": 0.60, "published_date": "last Tuesday"},
+    {"title": "Not a string", "url": "https://example.com/e", "content": "Snippet E", "score": 0.55, "published_date": 1741712400},
+    {"title": "No date", "url": "https://example.com/f", "content": "Snippet F", "score": 0.50, "published_date": null},
+    {"title": "No url", "content": "dropped", "score": 0.40}
+  ],
+  "response_time": 1.67,
+  "usage": {"credits": 1},
+  "request_id": "123e4567-e89b-12d3-a456-426614174111"
+}

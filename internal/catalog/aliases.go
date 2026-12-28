@@ -62,6 +62,11 @@ const (
 // MaxAliasSteps bounds an alias's step list.
 const MaxAliasSteps = 10
 
+// WebSearchName is the canonical name of POST /v1/search in headers, messages,
+// allowlists and the request log. No alias may take it: allowing the alias
+// would also allow paid searches.
+const WebSearchName = "web-search"
+
 // AliasStep is one routing step: call Model on Provider ("" = any provider in
 // the org's provider order) with that provider's keys. Weight is used by the
 // weighted strategy (0 = fallback only).
@@ -454,11 +459,15 @@ func (r *Repository) KnownCapabilities(ctx context.Context, orgID, canonical str
 
 // ---- writes ----
 
-// checkName validates an alias name: syntax, not shadowing a chat or
-// embedding model of the org catalog (canonical name or provider id).
+// checkName validates an alias name: syntax, not reserved for web search, not
+// shadowing a chat or embedding model of the org catalog (canonical name or
+// provider id).
 func (r *Repository) checkName(ctx context.Context, orgID, alias string) error {
 	if !aliasNameRe.MatchString(alias) {
 		return ErrAliasInvalid
+	}
+	if Canonicalize("", alias) == WebSearchName {
+		return aliasErr("alias_reserved", "the name %q is reserved for web search; choose another name", alias)
 	}
 	var shadows bool
 	if err := r.pool.QueryRow(ctx, `
@@ -477,9 +486,10 @@ SELECT EXISTS (SELECT 1 FROM org_model_catalog
 // SaveAlias stores a validated definition. create=true inserts (ErrAliasExists
 // if the name is taken); create=false fully replaces an existing alias's
 // description, capabilities, strategy and steps (ErrAliasNotFound if absent).
-// The name is validated (ErrAliasInvalid, ErrAliasShadows); steps must already
-// have passed CheckSteps (or be a single any-provider step), capabilities
-// NormalizeCapabilities, and the strategy the routing registry.
+// The name is validated (ErrAliasInvalid, ErrAliasShadows, or an AliasError for
+// a reserved name); steps must already have passed CheckSteps (or be a single
+// any-provider step), capabilities NormalizeCapabilities, and the strategy the
+// routing registry.
 func (r *Repository) SaveAlias(ctx context.Context, orgID string, spec AliasSpec, createdBy string, create bool) (*Alias, error) {
 	alias := NormalizeAlias(spec.Alias)
 	if err := r.checkName(ctx, orgID, alias); err != nil {
@@ -665,10 +675,17 @@ type ProviderModel struct {
 // embedding models (one entry per kind and canonical model, the provider
 // model id picked like the resolver does) with capability flags. Embedding
 // models are listed only for providers router0 can call for embeddings.
+// Search-only providers have no models and are left out.
 func (r *Repository) ModelsByProvider(ctx context.Context, orgID string) (map[string][]ProviderModel, []string, error) {
-	provs, err := r.OrgProviders(ctx, orgID)
+	all, err := r.OrgProviders(ctx, orgID)
 	if err != nil {
 		return nil, nil, err
+	}
+	var provs []string
+	for _, p := range all {
+		if providers.ServesModels(p) {
+			provs = append(provs, p)
+		}
 	}
 	rows, err := r.List(ctx, orgID, "", KindChat, false)
 	if err != nil {

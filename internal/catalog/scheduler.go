@@ -7,9 +7,12 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/zer0-router/zer0/internal/providers"
 )
 
-// Scheduler periodically refreshes every (org, provider) pair with an active key.
+// Scheduler periodically refreshes every (org, provider) pair with an active key,
+// except search-only providers (they have no models).
 type Scheduler struct {
 	repo     *Repository
 	disc     Discoverer
@@ -61,6 +64,9 @@ func (s *Scheduler) runPass(ctx context.Context, neverOnly bool) {
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	for _, p := range pairs {
+		if !providers.ServesModels(p.Provider) {
+			continue
+		}
 		if ctx.Err() != nil {
 			break
 		}

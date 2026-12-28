@@ -109,6 +109,7 @@ export default function RoutingPage() {
             request, overriding the saved priority. Names are case-insensitive; <code className="text-neutral-200">gemini</code> is accepted for{' '}
             <code className="text-neutral-200">google</code>. Unknown names return 400; providers without keys in your org are ignored.
           </p>
+          <p>The saved priority does not apply to web search (<code className="text-neutral-200">POST /v1/search</code>), which always tries Tavily first.</p>
           <pre className="overflow-x-auto rounded-lg bg-neutral-950 p-3 text-xs text-neutral-300"><code>{EXAMPLE}</code></pre>
         </div>
       </Card>

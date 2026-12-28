@@ -57,7 +57,7 @@ type requestItem struct {
 	CostSource       *string      `json:"cost_source"` // provider | catalog | table | unknown (unpriced); null = nothing to price
 	TTFTMs           *int         `json:"ttft_ms"`     // streamed requests: ms to the first token
 	AttemptCount     int          `json:"attempt_count"`
-	Kind             string       `json:"kind"`       // chat | embedding (the endpoint used)
+	Kind             string       `json:"kind"`       // chat | embedding | search (the endpoint used)
 	Alias            *string      `json:"alias"`      // requested alias (null = plain model)
 	AliasStep        *int         `json:"alias_step"` // alias step that served (null = none)
 	Trail            []trailEntry `json:"trail"`
@@ -68,7 +68,7 @@ type requestFilter struct {
 	Alias    string
 	Provider string
 	Status   string
-	Kind     string // chat | embedding
+	Kind     string // chat | embedding | search
 	TokenID  string
 	Since    *time.Time // created_at >= Since
 	Until    *time.Time // created_at < Until
@@ -289,8 +289,8 @@ func (h *RequestLogHandler) ListRequests(w http.ResponseWriter, r *http.Request)
 		bad("status must be success or error")
 		return
 	}
-	if f.Kind != "" && f.Kind != "chat" && f.Kind != "embedding" {
-		bad("kind must be chat or embedding")
+	if f.Kind != "" && f.Kind != "chat" && f.Kind != "embedding" && f.Kind != "search" {
+		bad("kind must be chat, embedding or search")
 		return
 	}
 	if f.TokenID != "" && !isUUID(f.TokenID) {

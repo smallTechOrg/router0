@@ -1,0 +1,7 @@
+{
+  "query": "Bengaluru metro",
+  "max_results": 10,
+  "search_depth": "basic",
+  "include_published_date": true,
+  "include_usage": true
+}

@@ -722,6 +722,56 @@ func TestAnalyticsQuestions(t *testing.T) {
 	}
 }
 
+// The usage tools filter by request kind, web search included. list_models
+// takes model kinds only: search is not a model.
+func TestKindArguments(t *testing.T) {
+	st := &fakeStore{}
+	s := newSrv(st)
+	usage := []string{"get_usage", "get_usage_timeseries", "get_reliability", "get_latency"}
+	for _, name := range usage {
+		st.gotFilter = UsageFilter{}
+		got := sc(t, s, name, `{"kind":"search"}`)
+		if st.gotFilter.Kind != "search" || got["filters"].(map[string]any)["kind"] != "search" {
+			t.Errorf("%s: filter %+v, echoed %v", name, st.gotFilter, got["filters"])
+		}
+		if msg := errText(t, s, name, `{"kind":"image"}`); !strings.Contains(msg, "kind must be chat, embedding or search") {
+			t.Errorf("%s bad kind: %q", name, msg)
+		}
+	}
+	if msg := errText(t, s, "list_models", `{"kind":"search"}`); !strings.Contains(msg, "kind must be chat or embedding") {
+		t.Errorf("list_models kind=search: %q", msg)
+	}
+
+	var out struct {
+		Result struct {
+			Tools []struct {
+				Name        string `json:"name"`
+				InputSchema struct {
+					Properties map[string]struct {
+						Enum []string `json:"enum"`
+					} `json:"properties"`
+				} `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	w := post(s, "tok-a", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	enums := map[string]string{}
+	for _, tl := range out.Result.Tools {
+		enums[tl.Name] = strings.Join(tl.InputSchema.Properties["kind"].Enum, ",")
+	}
+	for _, name := range usage {
+		if enums[name] != "chat,embedding,search" {
+			t.Errorf("%s kind enum %q", name, enums[name])
+		}
+	}
+	if enums["list_models"] != "chat,embedding" {
+		t.Errorf("list_models kind enum %q", enums["list_models"])
+	}
+}
+
 // TestListConventions: the agent standard's list rules. Every read tool carries
 // readOnlyHint; every list result has `total` and `truncated`; `limit` defaults to
 // 20 and is at most 50, except the model list (at most 200).

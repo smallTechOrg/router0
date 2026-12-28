@@ -201,6 +201,7 @@ func Build(d Deps) *App {
 		r.Get("/v1/models", v1Catalog.ListModels)
 		r.Post("/v1/chat/completions", inferenceHandler.ChatCompletions)
 		r.Post("/v1/embeddings", inferenceHandler.Embeddings)
+		r.Post("/v1/search", inferenceHandler.Search)
 	})
 
 	// MCP (for the Zer0 master agent): reads for any Zer0 router0 role, org-admin

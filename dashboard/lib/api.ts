@@ -223,13 +223,17 @@ export interface RequestLog {
   /** Streamed requests: ms to the first token. */
   ttft_ms?: number | null;
   attempt_count: number;
-  /** Endpoint used: chat (/v1/chat/completions) or embedding (/v1/embeddings). */
-  kind?: 'chat' | 'embedding';
+  /** Endpoint used: chat (/v1/chat/completions), embedding (/v1/embeddings) or search (/v1/search). */
+  kind?: RequestKind;
   /** Requested alias (null for a plain model) and the step that served it. */
   alias?: string | null;
   alias_step?: number | null;
   trail: TrailStep[] | null;
 }
+
+/** Kind of a logged request. Not a catalog kind: search is not a model. */
+export type RequestKind = 'chat' | 'embedding' | 'search';
+export const REQUEST_KIND_LABELS: Record<RequestKind, string> = { chat: 'Chat', embedding: 'Embeddings', search: 'Web search' };
 
 export interface RequestsQuery {
   limit?: number;
@@ -237,7 +241,7 @@ export interface RequestsQuery {
   status?: 'success' | 'error' | '';
   model?: string;
   alias?: string;
-  kind?: 'chat' | 'embedding' | '';
+  kind?: RequestKind | '';
   token_id?: string;
 }
 export interface RequestsResponse { requests: RequestLog[]; next_before?: string | null }
@@ -379,7 +383,7 @@ export const deleteAlias = (token: string, alias: string) =>
 /** Display label for a provider id; unknown ids fall back to the id itself. */
 const PROVIDER_LABELS: Record<string, string> = {
   groq: 'Groq', openrouter: 'OpenRouter', google: 'Gemini', nvidia: 'NVIDIA', together: 'Together',
-  baseten: 'Baseten', anthropic: 'Anthropic', meshapi: 'Mesh API (AI Fiesta)',
+  baseten: 'Baseten', anthropic: 'Anthropic', meshapi: 'Mesh API (AI Fiesta)', tavily: 'Tavily (web search)',
 };
 export const providerLabelFor = (id: string) => PROVIDER_LABELS[id] || id;
 
@@ -480,8 +484,8 @@ export interface AnalyticsQuery {
   model?: string;
   provider?: string;
   alias?: string;
-  /** Only chat or only embedding requests. */
-  kind?: 'chat' | 'embedding' | '';
+  /** Only requests of this kind. */
+  kind?: RequestKind | '';
   group_by?: AnalyticsGroup;
 }
 export interface AnalyticsOverview {

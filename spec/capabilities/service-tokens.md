@@ -41,6 +41,7 @@ Lets an org issue many router0 API tokens (`r0-sk-…`), one per backend service
 - Names are unique among an org's live tokens; a revoked token's name can be reused.
 - Tokens are never logged; logs carry `token_id` only.
 - Legacy: migration 000015 copies every user's `zer0:sk-` key into `service_tokens` as `legacy-default` (`legacy: true` in the API). New legacy tokens are never created.
+- Token budgets and model allowlists (roadmap.md › Phases 4 and 5) apply to every `/v1/*` inference endpoint. `web-search` is the allowlist name for `POST /v1/search` (Phase 10); a token without an allowlist may search.
 
 ## Success Criteria
 
