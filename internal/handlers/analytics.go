@@ -97,8 +97,8 @@ func (h *AnalyticsHandler) filter(w http.ResponseWriter, r *http.Request) (analy
 	q := r.URL.Query()
 	f := analytics.Filter{OrgID: orgID, From: from, To: to, TokenID: q.Get("token_id"),
 		Model: q.Get("model"), Provider: q.Get("provider"), Alias: q.Get("alias"), Kind: q.Get("kind")}
-	if f.Kind != "" && f.Kind != "chat" && f.Kind != "embedding" {
-		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_parameter", "kind must be chat or embedding")
+	if f.Kind != "" && f.Kind != "chat" && f.Kind != "embedding" && f.Kind != "search" {
+		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_parameter", "kind must be chat, embedding or search")
 		return analytics.Filter{}, "", false
 	}
 	if f.TokenID != "" && !isUUID(f.TokenID) {

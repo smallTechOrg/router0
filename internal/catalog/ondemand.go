@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/zer0-router/zer0/internal/providers"
 )
 
 const (
@@ -78,7 +80,8 @@ func (o *onDemand) discover(ctx context.Context, orgID, canonical string) bool {
 }
 
 // refreshStale re-lists the org's providers whose last refresh is older than
-// 60 s, in parallel, capped at 10 s in total. Inserted rows get source='on_demand'.
+// 60 s, in parallel, capped at 10 s in total. Search-only providers have no
+// models and are skipped. Inserted rows get source='on_demand'.
 func (o *onDemand) refreshStale(ctx context.Context, orgID string) {
 	ctx, cancel := context.WithTimeout(ctx, onDemandTotalLimit)
 	defer cancel()
@@ -88,6 +91,9 @@ func (o *onDemand) refreshStale(ctx context.Context, orgID string) {
 	}
 	var wg sync.WaitGroup
 	for _, p := range provs {
+		if !providers.ServesModels(p) {
+			continue
+		}
 		last, err := o.repo.LastRefreshed(ctx, orgID, p)
 		if err != nil || (!last.IsZero() && o.now().Sub(last) < refreshStaleAfter) {
 			continue

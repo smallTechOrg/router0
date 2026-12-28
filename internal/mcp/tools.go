@@ -43,7 +43,7 @@ type UsageFilter struct {
 	Model    string // canonical model
 	Provider string
 	Alias    string // requested alias
-	Kind     string // request kind: chat | embedding
+	Kind     string // request kind: chat | embedding | search
 }
 
 type UsageBucket struct {
@@ -389,14 +389,14 @@ func filterProps(props map[string]any) map[string]any {
 	props["model"] = map[string]any{"type": "string", "description": "Only this model, by exact canonical name as returned by list_models or group_by=model, e.g. 'gemini-4-argon'."}
 	props["provider"] = map[string]any{"type": "string", "description": "Only this provider id: 'meshapi' (Mesh API), 'anthropic', 'google' (Gemini), 'openrouter', 'groq'."}
 	props["alias"] = map[string]any{"type": "string", "description": "Only requests that asked for this model alias (see list_models)."}
-	props["kind"] = map[string]any{"type": "string", "enum": []string{"chat", "embedding"}, "description": "Only chat completions (/v1/chat/completions) or only embeddings (/v1/embeddings) requests."}
+	props["kind"] = map[string]any{"type": "string", "enum": []string{"chat", "embedding", "search"}, "description": "Only chat completions (/v1/chat/completions), only embeddings (/v1/embeddings) or only web search (/v1/search) requests."}
 	return props
 }
 
 func (a filterArgs) filter() (UsageFilter, error) {
 	f := UsageFilter{Token: strings.TrimSpace(a.Token), Model: strings.TrimSpace(a.Model), Provider: strings.TrimSpace(a.Provider), Alias: strings.TrimSpace(a.Alias), Kind: strings.TrimSpace(a.Kind)}
-	if f.Kind != "" && f.Kind != "chat" && f.Kind != "embedding" {
-		return UsageFilter{}, userError("kind must be chat or embedding")
+	if f.Kind != "" && f.Kind != "chat" && f.Kind != "embedding" && f.Kind != "search" {
+		return UsageFilter{}, userError("kind must be chat, embedding or search")
 	}
 	if len(f.Token) > maxFilterLen || len(f.Model) > maxFilterLen || len(f.Provider) > maxFilterLen || len(f.Alias) > maxFilterLen {
 		return UsageFilter{}, userError(fmt.Sprintf("token, model, provider and alias filters are at most %d characters", maxFilterLen))
@@ -680,7 +680,7 @@ func buildTools(st Store, ln links) []tool {
 		},
 		{
 			Name: "get_usage",
-			Description: "Usage and estimated spend (USD) from router0's request log for a period, grouped by model, service token NAME (which app/agent called; never token values), provider, alias or kind (chat vs embedding requests). " +
+			Description: "Usage and estimated spend (USD) from router0's request log for a period, grouped by model, service token NAME (which app/agent called; never token values), provider, alias or kind (chat, embedding or web search requests). " +
 				"Returns request/error counts, input/output tokens, estimated cost and `unpriced_requests` per group plus `totals` (all matching requests), top groups by cost (`limit`, default 20, at most 50; `total` = how many groups matched, `truncated` = more did). " +
 				"Time window: a named `period` ('7d' = this week, 'yesterday', 'this_month', ...), or a custom `from`/`to` range (max 92 days). Narrow with `token`, `model`, `provider`, `alias` or `kind`; " +
 				"e.g. 'what did sales0 spend this week?' = token='sales0', period='7d' (group_by=model shows it per model). " +
@@ -691,7 +691,7 @@ func buildTools(st Store, ln links) []tool {
 			InputSchema: obj(filterProps(windowProps(map[string]any{
 				"group_by": map[string]any{
 					"type": "string", "enum": []string{"model", "token", "provider", "alias", "kind"},
-					"description": "How to group rows. Default model. 'token' groups by service-token name (one per calling app); 'kind' splits chat from embedding requests.",
+					"description": "How to group rows. Default model. 'token' groups by service-token name (one per calling app); 'kind' splits chat, embedding and web search requests.",
 				},
 				"limit": limitProp("groups"),
 			}))),

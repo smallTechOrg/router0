@@ -110,6 +110,7 @@ var providerLabels = map[string]string{
 	"baseten":    "Baseten",
 	"anthropic":  "Anthropic",
 	"meshapi":    "MeshAPI",
+	"tavily":     "Tavily (web search)",
 }
 
 func providerLabel(id string) string {
@@ -407,7 +408,10 @@ func (h *KeysHandler) TestKey(w http.ResponseWriter, r *http.Request) {
 	if err := h.repo.RecordTest(r.Context(), keyID, orgID, "ok", true, false); err != nil {
 		slog.Error("keys: record test failed", "error", err)
 	}
-	h.refreshAsync(orgID, k.Provider)
+	// A search-only provider has no models to refresh, and its key check is rate limited.
+	if providers.ServesModels(k.Provider) {
+		h.refreshAsync(orgID, k.Provider)
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"status": "ok", "latency_ms": latency, "model_count": n})
 }
 

@@ -31,7 +31,7 @@ type Filter struct {
 	Model     string // canonical model
 	Provider  string // serving provider (attempt provider for attempt queries)
 	Alias     string // requested alias
-	Kind      string // request kind: chat | embedding
+	Kind      string // request kind: chat | embedding | search
 }
 
 // ErrBadGroup is returned for an unknown group_by.

@@ -665,10 +665,17 @@ type ProviderModel struct {
 // embedding models (one entry per kind and canonical model, the provider
 // model id picked like the resolver does) with capability flags. Embedding
 // models are listed only for providers router0 can call for embeddings.
+// Search-only providers have no models and are left out.
 func (r *Repository) ModelsByProvider(ctx context.Context, orgID string) (map[string][]ProviderModel, []string, error) {
-	provs, err := r.OrgProviders(ctx, orgID)
+	all, err := r.OrgProviders(ctx, orgID)
 	if err != nil {
 		return nil, nil, err
+	}
+	var provs []string
+	for _, p := range all {
+		if providers.ServesModels(p) {
+			provs = append(provs, p)
+		}
 	}
 	rows, err := r.List(ctx, orgID, "", KindChat, false)
 	if err != nil {
